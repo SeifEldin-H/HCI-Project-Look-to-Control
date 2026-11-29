@@ -56,7 +56,7 @@ Stable `device_id` names to map to Unity GameObjects:
 **Optional local UDP events:** set the `UNITY_UDP_PORT` environment variable when starting Python, e.g.:
 
 ```bash
-UNITY_UDP_PORT=5005 python3 look_to_control_ui.py
+UNITY_UDP_PORT=9000 python3 look_to_control_ui.py
 ```
 
 With that setting, a successful action also transmits the same JSON as a UDP datagram to **127.0.0.1:5005**. Unity must have its **own listener** and map those events to room objects/animations; **no Unity receiver is included here**, and no end-to-end Unity integration is claimed. Without `UNITY_UDP_PORT`, the app does not open a Unity socket. The JSONL log is sufficient to inspect emitted messages even without Unity running. The UDP event format is a proposed interface, so coordinate port, field names, object IDs, and transport choice with Seif before integration.
@@ -68,3 +68,4 @@ With that setting, a successful action also transmits the same JSON as a UDP dat
 - The 2D floor plan is **not a Unity scene or 3D model**, but a design/reference map for the Unity implementation.
 - Python's Tkinter display can vary slightly across macOS/Linux; use the provided screenshot as a preview, not a claim of pixel-perfect rendering on every machine.
 - Keep the original `blink_detection.py` unchanged until the updated file has been reviewed and tested. Use a separate branch or pull request for team review.
+- Unity not integrated with app so must clone repository from https://github.com/SeifEldin-H/Look-To-Control and download Unity to run and see how testing activates the devices.
