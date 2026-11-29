@@ -2,7 +2,7 @@
 # Based on Seif's existing Python/MediaPipe gaze and blink prototype.
 # The 2D floor plan is a visual reference, not a Unity scene or direct integration.
 # Privacy: camera begins OFF. No gaze positions or video are written to disk.
-# this file was made with chatgpt
+# this file was made with chatgpt and claude
 """
 Blink Detection and Gaze Tracking
 Python translation of the supplied HTML + JavaScript application.
@@ -23,8 +23,12 @@ The gaze dot is mapped to positions within the webcam preview. Click
 'Calibrate gaze' and follow the five targets while keeping your head fairly still.
 """
 import os
+import sys
+import math
+import threading
 import json
 import socket
+from collections import deque
 from datetime import datetime, timezone
 import time
 import urllib.request
@@ -46,9 +50,211 @@ MODEL_URL = (
 )
 MODEL_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "face_landmarker.task")
 PREVIEW_W, PREVIEW_H = 640, 480
-TARGETS = [(x, y) for y in (0.08, 0.50, 0.92) for x in (0.08, 0.50, 0.92)]
-SETTLE_SECONDS = 1.0
-SAMPLE_SECONDS = 1.8
+# ===== GAZE CORE START (pure numpy, no Tk / camera) =====
+# 5 columns x 3 rows = 15 calibration points (was 9).
+TARGETS = [(x, y) for y in (0.08, 0.50, 0.92) for x in (0.08, 0.29, 0.50, 0.71, 0.92)]
+SETTLE_SECONDS = 0.8        # time for the eyes to land on the target before sampling
+SAMPLE_TARGET_FRAMES = 24  # clean frames wanted per point (independent of the camera frame rate)
+SAMPLE_MIN_SECONDS = 0.8    # ...gathered over at least this long, so noise averages out
+SAMPLE_TIMEOUT_SECONDS = 6.0  # give up on a point after this long and say why
+MIN_POINT_SAMPLES = 8       # accept a timed-out point only if it has at least this many
+RIDGE_ALPHAS = (0.01, 0.1, 1.0, 10.0)  # picked automatically by leave-one-point-out validation
+# Smallest allowed spread per feature: ix, iy_corner, iy_lid, yaw, pitch.
+FEATURE_STD_FLOOR = np.array([0.02, 0.02, 0.02, 0.01, 0.01])
+
+# Blink handling for the gaze marker (separate from the long-blink *click* thresholds).
+EYE_OPEN_MAX = 0.40         # blink score above this: eyelids are moving, freeze the marker
+BLINK_RISE = 0.15           # ...or the score jumped this much in a few frames (blink starting)
+REOPEN_HOLD_SECONDS = 0.15  # keep holding while the lids rise again after a blink
+FREEZE_LOOKBACK_SECONDS = 0.15  # hold the position from just BEFORE the blink began
+MEDIAN_WINDOW = 3           # median of the last N predictions removes single-frame spikes (lower = less lag)
+
+
+class OneEuroFilter:
+    """Smooths hard when the signal is still, follows quickly when it moves."""
+
+    def __init__(self, min_cutoff=1.0, beta=8.0, d_cutoff=1.0):
+        self.min_cutoff, self.beta, self.d_cutoff = min_cutoff, beta, d_cutoff
+        self.reset()
+
+    def reset(self, x=None, t=None):
+        self.x_prev, self.t_prev, self.dx_prev = x, t, 0.0
+
+    @staticmethod
+    def _alpha(cutoff, dt):
+        tau = 1.0 / (2.0 * math.pi * cutoff)
+        return 1.0 / (1.0 + tau / dt)
+
+    def __call__(self, x, t):
+        if self.x_prev is None:
+            self.x_prev, self.t_prev, self.dx_prev = x, t, 0.0
+            return x
+        dt = max(t - self.t_prev, 1e-3)
+        dx = (x - self.x_prev) / dt
+        a_d = self._alpha(self.d_cutoff, dt)
+        dx_hat = a_d * dx + (1.0 - a_d) * self.dx_prev
+        a = self._alpha(self.min_cutoff + self.beta * abs(dx_hat), dt)
+        x_hat = a * x + (1.0 - a) * self.x_prev
+        self.x_prev, self.t_prev, self.dx_prev = x_hat, t, dx_hat
+        return x_hat
+
+
+def extract_gaze_features(landmarks):
+    """5 numbers describing where the eyes point, robust to face distance/position.
+
+    ix       iris x inside the eye (0 = one corner, 1 = other), averaged over both eyes
+    iy_c     iris y relative to the eye-corner line, divided by eye width
+    iy_l     iris y between upper and lower eyelid (helps vertical gaze)
+    yaw/pitch  head-turn proxies from the nose position (the eye features alone can't
+               tell 'eyes moved' from 'head turned')
+    """
+    if len(landmarks) < 478:
+        return None
+    li, ri = landmarks[468], landmarks[473]
+    l_outer, l_inner = landmarks[33], landmarks[133]
+    r_inner, r_outer = landmarks[362], landmarks[263]
+    l_top, l_bottom = landmarks[159], landmarks[145]
+    r_top, r_bottom = landmarks[386], landmarks[374]
+    lmin, lmax = min(l_outer.x, l_inner.x), max(l_outer.x, l_inner.x)
+    rmin, rmax = min(r_outer.x, r_inner.x), max(r_outer.x, r_inner.x)
+    lw, rw = lmax - lmin, rmax - rmin
+    lden, rden = l_bottom.y - l_top.y, r_bottom.y - r_top.y
+    if min(lw, rw, abs(lden), abs(rden)) < 1e-4:
+        return None
+
+    nose, chin = landmarks[1], landmarks[152]
+    eye_mid_x = (l_outer.x + r_outer.x) / 2.0
+    eye_mid_y = (l_outer.y + r_outer.y) / 2.0
+    face_w = abs(r_outer.x - l_outer.x)
+    face_h = abs(chin.y - eye_mid_y)
+    if min(face_w, face_h) < 1e-4:
+        return None
+
+    l_cy = (l_outer.y + l_inner.y) / 2.0
+    r_cy = (r_outer.y + r_inner.y) / 2.0
+    return np.array([
+        ((li.x - lmin) / lw + (ri.x - rmin) / rw) / 2.0,
+        ((li.y - l_cy) / lw + (ri.y - r_cy) / rw) / 2.0,
+        ((li.y - l_top.y) / lden + (ri.y - r_top.y) / rden) / 2.0,
+        (nose.x - eye_mid_x) / face_w,
+        (nose.y - eye_mid_y) / face_h,
+    ], dtype=np.float64)
+
+
+def reject_outliers(samples):
+    """Drop frames far from the median (a late saccade, a half blink, a tracking glitch)."""
+    med = np.median(samples, axis=0)
+    mad = np.median(np.abs(samples - med), axis=0) * 1.4826
+    limit = 3.0 * np.maximum(mad, 0.005)
+    keep = np.all(np.abs(samples - med) <= limit, axis=1)
+    return samples[keep] if keep.sum() >= MIN_POINT_SAMPLES else samples
+
+
+class GazeModel:
+    """Ridge regression from eye features to window coordinates.
+
+    Trained on every clean frame of every calibration point (equal weight per point),
+    with quadratic terms for the eye features. The ridge strength is chosen by
+    leave-one-point-out validation, which also gives an honest accuracy estimate.
+    """
+
+    def __init__(self):
+        self.mean = self.std = self.beta = None
+        self.alpha = None
+        self.loo_error_px = None
+        self.point_errors = []
+
+    @staticmethod
+    def design_row(z):
+        return np.array([1.0, *z, z[0] * z[0], z[1] * z[1], z[0] * z[1]], dtype=np.float64)
+
+    def standardize(self, f):
+        # Clipping stops a one-off glitch from extrapolating to a wild position.
+        return np.clip((f - self.mean) / self.std, -4.0, 4.0)
+
+    def predict_raw(self, features):
+        row = self.design_row(self.standardize(features))
+        return float(row @ self.beta[:, 0]), float(row @ self.beta[:, 1])
+
+    def fit(self, point_samples, targets, width, height):
+        allf = np.concatenate(point_samples)
+        self.mean = allf.mean(axis=0)
+        self.std = np.maximum(allf.std(axis=0), FEATURE_STD_FLOOR)
+        designs = [np.stack([self.design_row(self.standardize(f)) for f in smp])
+                   for smp in point_samples]
+        Y = np.asarray(targets, dtype=np.float64)
+        P = len(designs)
+        scale = np.array([width, height], dtype=np.float64)
+
+        def solve(idx, alpha):
+            X = np.concatenate([designs[i] for i in idx])
+            T = np.concatenate([np.tile(Y[i], (len(designs[i]), 1)) for i in idx])
+            w = np.concatenate([np.full(len(designs[i]), 1.0 / len(designs[i])) for i in idx])
+            sw = np.sqrt(w)[:, None]
+            Xw, Tw = X * sw, T * sw
+            reg = alpha * np.eye(X.shape[1])
+            reg[0, 0] = 0.0  # don't shrink the intercept
+            return np.linalg.solve(Xw.T @ Xw + reg, Xw.T @ Tw)
+
+        best = None
+        for alpha in RIDGE_ALPHAS:
+            errs = []
+            for p in range(P):
+                beta = solve([i for i in range(P) if i != p], alpha)
+                pred = (designs[p] @ beta).mean(axis=0)
+                errs.append(float(np.hypot(*((pred - Y[p]) * scale))))
+            mean_err = float(np.mean(errs))
+            if best is None or mean_err < best[0]:
+                best = (mean_err, alpha, errs)
+        self.loo_error_px, self.alpha, self.point_errors = best
+        self.beta = solve(list(range(P)), self.alpha)
+# ===== GAZE CORE END =====
+# Blink-to-click: while the eyes are closing the gaze estimate is unreliable, so the
+# button that gets clicked is the one the user was looking at just BEFORE the blink began.
+GAZE_LOOKBACK_SECONDS = 0.15
+HIT_HISTORY_SECONDS = 1.0
+
+
+MARKER_SIZE = 52  # on-screen gaze ring (pixels)
+
+
+class LatestFrameGrabber:
+    """Reads the camera on a background thread and keeps only the NEWEST frame.
+
+    cap.read() on the UI thread returns frames from the driver's buffer, which on many
+    webcams/backends is several frames old, and a slow UI loop makes the queue worse.
+    Always processing the newest frame removes that built-in delay.
+    """
+
+    def __init__(self, cap):
+        self.cap = cap
+        self.lock = threading.Lock()
+        self.frame = None
+        self.seq = 0
+        self.alive = True
+        self.thread = threading.Thread(target=self._loop, name="LatestFrameGrabber", daemon=True)
+        self.thread.start()
+
+    def _loop(self):
+        while self.alive:
+            ok, frame = self.cap.read()
+            if not ok:
+                time.sleep(0.01)
+                continue
+            with self.lock:
+                self.frame = frame  # read() returns a new array each call, so no copy needed
+                self.seq += 1
+
+    def get(self, last_seq):
+        """(frame, seq) if there is a frame newer than last_seq, else (None, last_seq)."""
+        with self.lock:
+            if self.frame is None or self.seq == last_seq:
+                return None, last_seq
+            return self.frame, self.seq
+
+    def stop(self):
+        self.alive = False
+        self.thread.join(timeout=1.0)
 
 
 def ensure_model():
@@ -92,9 +298,31 @@ class BlinkDetectionApp:
         self.calibration_samples = []
         self.calibration_features = []
         self.calibration_targets = []
-        self.gaze_model_x = None
-        self.gaze_model_y = None
+        self.gaze_model = None
         self.last_gaze = None
+        self.calibration_quality = ""
+        self.cal_xy = None
+        self.grabber = None
+        self.frame_seq = 0
+        self.frame_count = 0
+        self.last_frame_time = 0.0
+        self.last_ts = 0
+        self.marker_pos = None
+        self.geom = None             # cached window geometry / button rectangles
+        self.geom_dirty = True
+        self.geom_time = 0.0
+        self.button_rects = []
+        self.canvas_origin = (0, 0)
+        self.root.bind("<Configure>", lambda e: setattr(self, "geom_dirty", True), add="+")
+        self.raw_buffer = deque(maxlen=MEDIAN_WINDOW)
+        self.gaze_history = deque()      # (time, (x, y)) of recent stable gaze output
+        self.blink_history = deque(maxlen=4)
+        self.blink_baseline = deque(maxlen=90)  # ~3 s of blink scores: learns your resting eyelid level
+        self.frame_note = ""          # why the current frame is unusable (shown during calibration)
+        self.frozen_gaze = None
+        self.hold_until = 0.0
+        self.filter_x = OneEuroFilter()
+        self.filter_y = OneEuroFilter()
         self.app_x = 0
         self.app_y = 0
         self.app_w = 1130
@@ -105,6 +333,9 @@ class BlinkDetectionApp:
         self.gaze_canvas = None
         self.gaze_candidate = None
         self.gaze_candidate_since = 0.0
+        self.hit_history = deque()   # (time, button index or None) while the eyes were open
+        self.blink_target = None     # button gazed at when the current blink started
+        self.clicked_hit = None      # button just clicked; look away before it can re-select
         self.mode = "mouse"  # Camera starts OFF until the user opts in.
         self.pending_door_action = None
         self.door_dialog = None
@@ -152,9 +383,9 @@ class BlinkDetectionApp:
                  bg="#e7edf5", fg=self.NAVY, relief="flat", height=3,
                  justify="center", wraplength=440).pack(fill="x", padx=5, pady=(10, 7))
         self.confirm_button = tk.Button(left, text="Confirm selected action", state="disabled",
-                                       font=("Arial", 12, "bold"), bg="#c7d9ee",
+                                       font=("Arial", 15, "bold"), bg="#c7d9ee",
                                        command=lambda: self.confirm_selected("mouse"))
-        self.confirm_button.pack(fill="x", padx=5, pady=(0, 8))
+        self.confirm_button.pack(fill="x", padx=5, pady=(0, 8), ipady=12)
 
         tk.Label(right, text="Virtual living room — top-down view", bg=self.BG,
                  fg=self.NAVY, font=("Arial", 15, "bold")).pack(anchor="w", pady=(0, 8))
@@ -199,7 +430,8 @@ class BlinkDetectionApp:
         return "On" if val else "Off"
 
     def set_status(self, msg):
-        self.status.set(msg)
+        if self.status.get() != msg:
+            self.status.set(msg)
 
     def refresh_cards(self):
         for i, (device_id, name) in enumerate(self.DEVICES):
@@ -390,6 +622,13 @@ class BlinkDetectionApp:
         self.running = False
         self.mode = "mouse"
         self.closed_since = None
+        self.hit_history.clear()
+        self.blink_target = None
+        self.clicked_hit = None
+        self.reset_gaze_filters()
+        if self.grabber is not None:
+            self.grabber.stop()
+            self.grabber = None
         if self.cap is not None:
             self.cap.release()
             self.cap = None
@@ -403,33 +642,81 @@ class BlinkDetectionApp:
         self.video_label.image = None
         self.set_status("Camera off. Use the mouse to select and confirm devices.")
 
+    def layout(self):
+        """Window geometry and button rectangles, cached.
+
+        Asking Tk for these every frame (update_idletasks + many winfo calls) was a big
+        part of the lag. They are refreshed when the window changes, and once a second.
+        """
+        now = time.perf_counter()
+        if self.geom_dirty or self.geom is None or now - self.geom_time > 1.0:
+            self.root.update_idletasks()
+            self.geom = (self.root.winfo_rootx(), self.root.winfo_rooty(),
+                         max(1, self.root.winfo_width()), max(1, self.root.winfo_height()))
+            self.button_rects = [(b.winfo_rootx(), b.winfo_rooty(),
+                                  b.winfo_rootx() + b.winfo_width(),
+                                  b.winfo_rooty() + b.winfo_height())
+                                 for b in self.option_buttons]
+            self.canvas_origin = (self.room_canvas.winfo_rootx(), self.room_canvas.winfo_rooty())
+            self.geom_dirty = False
+            self.geom_time = now
+        return self.geom
+
+    def find_gaze_hit(self, gaze):
+        """Index of the device button/room item the gaze point is over, or None."""
+        gx, gy, gw, gh = self.layout()
+        abs_x = gx + gaze[0] * gw
+        abs_y = gy + gaze[1] * gh
+        for i, (x1, y1, x2, y2) in enumerate(self.button_rects):
+            if x1 <= abs_x <= x2 and y1 <= abs_y <= y2:
+                return i
+        cx = abs_x - self.canvas_origin[0]
+        cy = abs_y - self.canvas_origin[1]
+        for i, (device_id, _) in enumerate(self.DEVICES):
+            x1, y1, x2, y2 = self.room_hits[device_id]
+            if x1 <= cx <= x2 and y1 <= cy <= y2:
+                return i
+        return None
+
+    def record_gaze_hit(self, hit, now):
+        self.hit_history.append((now, hit))
+        while self.hit_history and now - self.hit_history[0][0] > HIT_HISTORY_SECONDS:
+            self.hit_history.popleft()
+
+    def pick_blink_target(self, closure_start):
+        """The button looked at shortly before the eyes started closing."""
+        cutoff = closure_start - GAZE_LOOKBACK_SECONDS
+        earlier = [hit for t, hit in self.hit_history if t <= cutoff]
+        return earlier[-1] if earlier else None
+
+    def click_option(self, index, source):
+        """Select a device and activate it in one step (what a blink 'click' does)."""
+        self.select_option(index, source=source)
+        self.confirm_selected(source)
+        # Stay quiet on this button until the user looks away, otherwise the dwell
+        # logic re-selects it immediately and wipes the green success flash.
+        self.clicked_hit = index
+
     def update_gaze_selection(self, gaze):
         if gaze is None or self.mode != "gaze" or self.door_dialog is not None:
             self.gaze_candidate = None
             return
-        self.root.update_idletasks()
-        abs_x = self.root.winfo_rootx() + gaze[0] * self.root.winfo_width()
-        abs_y = self.root.winfo_rooty() + gaze[1] * self.root.winfo_height()
-        hit = None
-        for i, b in enumerate(self.option_buttons):
-            if (b.winfo_rootx() <= abs_x <= b.winfo_rootx() + b.winfo_width() and
-                    b.winfo_rooty() <= abs_y <= b.winfo_rooty() + b.winfo_height()):
-                hit = i
-                break
-        if hit is None:
-            cx = abs_x - self.room_canvas.winfo_rootx()
-            cy = abs_y - self.room_canvas.winfo_rooty()
-            for i, (device_id, _) in enumerate(self.DEVICES):
-                x1, y1, x2, y2 = self.room_hits[device_id]
-                if x1 <= cx <= x2 and y1 <= cy <= y2:
-                    hit = i
-                    break
+        if self.closed_since is not None:
+            return  # eyes are closed: the gaze estimate is garbage, don't let it move the selection
+        hit = self.find_gaze_hit(gaze)
         now = time.perf_counter()
+        self.record_gaze_hit(hit, now)
+
+        if hit is not None and hit == self.clicked_hit:
+            self.gaze_candidate = None
+            return
+        self.clicked_hit = None
+
         if hit != self.gaze_candidate:
             self.gaze_candidate = hit
             self.gaze_candidate_since = now
         elif hit is not None and now - self.gaze_candidate_since > 0.7 and hit != self.selected_index:
-            self.select_option(hit, source="gaze")
+            self.select_option(hit, source="gaze")  # dwell = highlight/preview only
 
     def start_app(self):
         try:
@@ -440,6 +727,15 @@ class BlinkDetectionApp:
             self.cap = cv2.VideoCapture(0)
             if not self.cap.isOpened():
                 raise RuntimeError("Could not open webcam. Check camera permissions.")
+            try:
+                self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+                self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+                self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # low latency (ignored by some backends)
+            except Exception:
+                pass
+            self.grabber = LatestFrameGrabber(self.cap)
+            self.frame_seq = 0
+            self.last_frame_time = time.perf_counter()
             self.running = True
             self.mode = "gaze"
             self.tracking_label.configure(text="Camera On  |  Gaze Mode")
@@ -461,33 +757,7 @@ class BlinkDetectionApp:
         )
         self.landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(opts)
 
-    @staticmethod
-    def extract_features(landmarks):
-        """Four iris positions normalized to each eye's width and height."""
-        if len(landmarks) < 478:
-            return None
-        li, ri = landmarks[468], landmarks[473]
-        # Use min/max x corners so both eyes share the same image direction.
-        l_outer, l_inner = landmarks[33], landmarks[133]
-        r_inner, r_outer = landmarks[362], landmarks[263]
-        l_top, l_bottom = landmarks[159], landmarks[145]
-        r_top, r_bottom = landmarks[386], landmarks[374]
-        lmin, lmax = min(l_outer.x, l_inner.x), max(l_outer.x, l_inner.x)
-        rmin, rmax = min(r_outer.x, r_inner.x), max(r_outer.x, r_inner.x)
-        lden, rden = l_bottom.y - l_top.y, r_bottom.y - r_top.y
-        if min(lmax-lmin, rmax-rmin, abs(lden), abs(rden)) < 1e-4:
-            return None
-        return np.array([
-            (li.x-lmin)/(lmax-lmin),
-            (ri.x-rmin)/(rmax-rmin),
-            (li.y-l_top.y)/lden,
-            (ri.y-r_top.y)/rden,
-        ], dtype=np.float64)
-
-    @staticmethod
-    def design_row(features):
-        # Affine model: four eye features -> screen x/y.
-        return np.array([1.0, *features], dtype=np.float64)
+    extract_features = staticmethod(extract_gaze_features)
 
     def start_calibration(self):
         if not self.running:
@@ -503,9 +773,9 @@ class BlinkDetectionApp:
         self.calibration_samples = []
         self.calibration_features = []
         self.calibration_targets = []
-        self.gaze_model_x = None
-        self.gaze_model_y = None
-        self.last_gaze = None
+        self.gaze_model = None
+        self.calibration_quality = ""
+        self.reset_gaze_filters()
         self.hide_gaze_marker()
 
         # Display calibration targets across the application window.
@@ -531,18 +801,37 @@ class BlinkDetectionApp:
         canvas.delete("all")
         nx, ny = TARGETS[self.calibration_index]
         x, y = int(nx * self.app_w), int(ny * self.app_h)
+        self.cal_xy = (x, y)
         canvas.create_text(self.app_w // 2, 38,
-            text=f"APPLICATION WINDOW CALIBRATION - Point {self.calibration_index + 1}/{len(TARGETS)}",
+            text=f"CALIBRATION - Point {self.calibration_index + 1}/{len(TARGETS)}",
             fill="white", font=("Arial", 18, "bold"))
         canvas.create_text(self.app_w // 2, 72,
-            text="Look at the yellow target inside this application window",
+            text="Keep your head still and relaxed - move only your eyes. Try not to blink.",
             fill="#cccccc", font=("Arial", 13))
         canvas.create_oval(x-22, y-22, x+22, y+22,
             fill="#ffff00", outline="white", width=3)
         canvas.create_oval(x-5, y-5, x+5, y+5, fill="#111111", outline="#111111")
         canvas.create_text(self.app_w // 2, self.app_h - 34,
-            text="Targets cover this application window - press Esc to cancel",
+            text="Follow the yellow target - the green ring fills while it is being measured - Esc cancels",
             fill="#aaaaaa", font=("Arial", 11))
+
+    def update_calibration_progress(self, elapsed, count):
+        c = self.calibration_canvas
+        if c is None or self.cal_xy is None:
+            return
+        x, y = self.cal_xy
+        c.delete("progress")
+        if elapsed < SETTLE_SECONDS:  # grey ring: eyes are still travelling to the target
+            c.create_oval(x-34, y-34, x+34, y+34, outline="#666666", width=3, tags="progress")
+        else:                          # green ring fills with CLEAN frames collected
+            frac = min(1.0, count / SAMPLE_TARGET_FRAMES)
+            if frac > 0:
+                c.create_arc(x-34, y-34, x+34, y+34, start=90, extent=-359.9 * frac,
+                             style="arc", outline="#00ff88", width=5, tags="progress")
+        note = self.frame_note
+        text = f"Clean frames {count}/{SAMPLE_TARGET_FRAMES}" + (f"   -   {note}" if note else "")
+        c.create_text(self.app_w // 2, self.app_h - 62, text=text,
+                      fill="#ff9966" if note else "#88ddaa", font=("Arial", 12), tags="progress")
 
     def cancel_calibration(self, _event=None):
         self.calibrating = False
@@ -553,95 +842,175 @@ class BlinkDetectionApp:
         self.set_status("Calibration cancelled.")
 
     def show_gaze_marker(self, x, y):
-        # A separate topmost marker positioned in full-screen coordinates.
+        # A separate topmost, click-through-looking ring in full-screen coordinates.
+        # It is hollow (the centre is transparent) so you can still see what you look at.
+        size = MARKER_SIZE
         if self.gaze_window is None:
             self.gaze_window = tk.Toplevel(self.root)
             self.gaze_window.overrideredirect(True)
             self.gaze_window.attributes("-topmost", True)
-            self.gaze_window.attributes("-alpha", 0.88)
-            self.gaze_window.configure(bg="#ff00ff")
+            transparent = "#ff00ff"
             try:
-                self.gaze_window.attributes("-transparentcolor", "#ff00ff")
+                if sys.platform == "darwin":
+                    self.gaze_window.attributes("-transparent", True)
+                    transparent = "systemTransparent"
+                else:
+                    self.gaze_window.attributes("-transparentcolor", "#ff00ff")
             except tk.TclError:
                 pass
-            self.gaze_canvas = tk.Canvas(self.gaze_window, width=30, height=30,
-                bg="#ff00ff", highlightthickness=0)
+            self.gaze_window.configure(bg=transparent)
+            self.gaze_canvas = tk.Canvas(self.gaze_window, width=size, height=size,
+                                         bg=transparent, highlightthickness=0)
             self.gaze_canvas.pack()
-            self.gaze_canvas.create_oval(4, 4, 26, 26,
-                fill="#00ffff", outline="white", width=2)
-        # Follow the app if the user moves or resizes its window.
-        self.root.update_idletasks()
-        app_x = self.root.winfo_rootx()
-        app_y = self.root.winfo_rooty()
-        app_w = max(1, self.root.winfo_width())
-        app_h = max(1, self.root.winfo_height())
-        px = app_x + max(0, min(app_w - 30, int(x * app_w) - 15))
-        py = app_y + max(0, min(app_h - 30, int(y * app_h) - 15))
-        self.gaze_window.geometry(f"30x30+{px}+{py}")
-        self.gaze_window.lift()
+            c, mid, r = self.gaze_canvas, size / 2, size / 2 - 11
+            # dark halo + bright cyan ring + thin white inner edge: readable on any background
+            c.create_oval(mid-r, mid-r, mid+r, mid+r, outline="#0b1f2a", width=10)
+            c.create_oval(mid-r, mid-r, mid+r, mid+r, outline="#00e5ff", width=6)
+            c.create_oval(mid-r+4, mid-r+4, mid+r-4, mid+r-4, outline="white", width=1)
+            self.gaze_window.lift()
+
+        gx, gy, gw, gh = self.layout()  # follows the app if it is moved or resized
+        px = gx + max(0, min(gw - size, int(x * gw) - size // 2))
+        py = gy + max(0, min(gh - size, int(y * gh) - size // 2))
+        if (px, py) != self.marker_pos:  # skip redundant window moves
+            self.gaze_window.geometry(f"{size}x{size}+{px}+{py}")
+            self.marker_pos = (px, py)
+        if self.frame_count % 30 == 0:
+            self.gaze_window.lift()
 
     def hide_gaze_marker(self):
         if self.gaze_window is not None:
             self.gaze_window.destroy()
             self.gaze_window = None
             self.gaze_canvas = None
+            self.marker_pos = None
 
     def advance_calibration(self, features, now):
         if not self.calibrating:
             return
         elapsed = now - self.calibration_phase_start
-        if elapsed >= SETTLE_SECONDS:
-            if features is not None:
-                self.calibration_samples.append(features)
-        if elapsed >= SETTLE_SECONDS + SAMPLE_SECONDS:
-            if len(self.calibration_samples) < 8:
-                self.calibration_samples = []
-                self.calibration_phase_start = now
-                self.set_status("Couldn't see your irises clearly. Keep your face in view and look at the target.")
-                return
-            average = np.mean(np.stack(self.calibration_samples), axis=0)
-            self.calibration_features.append(self.design_row(average))
-            self.calibration_targets.append(np.array(TARGETS[self.calibration_index]))
-            self.calibration_index += 1
+        # `features` is None on blink / half-closed / no-face frames, so those are never sampled.
+        if elapsed >= SETTLE_SECONDS and features is not None:
+            self.calibration_samples.append(features)
+        count = len(self.calibration_samples)
+        self.update_calibration_progress(elapsed, count)
+
+        done = count >= SAMPLE_TARGET_FRAMES and elapsed >= SETTLE_SECONDS + SAMPLE_MIN_SECONDS
+        timed_out = elapsed >= SETTLE_SECONDS + SAMPLE_TIMEOUT_SECONDS
+        if not (done or timed_out):
+            return
+
+        if count < MIN_POINT_SAMPLES:
             self.calibration_samples = []
             self.calibration_phase_start = now
-            if self.calibration_index >= len(TARGETS):
-                X = np.stack(self.calibration_features)
-                Y = np.stack(self.calibration_targets)
-                # Least-squares linear mapping, fitted separately for x and y.
-                self.gaze_model_x = np.linalg.lstsq(X, Y[:, 0], rcond=None)[0]
-                self.gaze_model_y = np.linalg.lstsq(X, Y[:, 1], rcond=None)[0]
-                self.calibrating = False
-                if self.calibration_window is not None:
-                    self.calibration_window.destroy()
-                    self.calibration_window = None
-                    self.calibration_canvas = None
-                self.set_status("Application-window calibration complete! The gaze marker is active inside this window.")
-            else:
-                self.draw_calibration_target()
-                self.set_status(f"Screen calibration point {self.calibration_index + 1}/{len(TARGETS)}: look at the next target.")
+            reason = self.frame_note or "looking at the target with eyes open"
+            self.set_status(f"Point not captured ({count} clean frames). Problem: {reason}. Trying again.")
+            return
 
-    def predict_gaze(self, features):
-        if features is None or self.gaze_model_x is None:
+        samples = reject_outliers(np.stack(self.calibration_samples))
+        self.calibration_features.append(samples)
+        self.calibration_targets.append(np.array(TARGETS[self.calibration_index]))
+        self.calibration_index += 1
+        self.calibration_samples = []
+        self.calibration_phase_start = now
+
+        if self.calibration_index < len(TARGETS):
+            self.draw_calibration_target()
+            self.set_status(f"Calibration point {self.calibration_index + 1}/{len(TARGETS)}: look at the next target.")
+            return
+
+        model = GazeModel()
+        model.fit(self.calibration_features, self.calibration_targets, self.app_w, self.app_h)
+        self.gaze_model = model
+        self.reset_gaze_filters()
+        self.calibrating = False
+        if self.calibration_window is not None:
+            self.calibration_window.destroy()
+            self.calibration_window = None
+            self.calibration_canvas = None
+
+        frac = model.loo_error_px / math.hypot(self.app_w, self.app_h)
+        label = "good" if frac < 0.06 else "fair" if frac < 0.12 else "poor - press Calibrate gaze again"
+        self.calibration_quality = f"estimated error ~{model.loo_error_px:.0f}px ({label})"
+        print("Calibration per-point error (px):",
+              [round(e) for e in model.point_errors], f"ridge alpha={model.alpha}")
+        self.set_status(f"Calibration complete: {self.calibration_quality}.")
+
+    def reset_gaze_filters(self):
+        self.filter_x.reset()
+        self.filter_y.reset()
+        self.raw_buffer.clear()
+        self.gaze_history.clear()
+        self.blink_history.clear()
+        self.frozen_gaze = None
+        self.hold_until = 0.0
+        self.last_gaze = None
+
+    @staticmethod
+    def blink_score(result):
+        if not result.face_blendshapes:
+            return 0.0
+        sc = {c.category_name: c.score for c in result.face_blendshapes[0]}
+        return (sc.get("eyeBlinkLeft", 0.0) + sc.get("eyeBlinkRight", 0.0)) / 2.0
+
+    def eyes_open_state(self, result):
+        """False while the eyelids are closing, closed, or a blink is starting."""
+        blink = self.blink_score(result)
+        recent_min = min(self.blink_history) if self.blink_history else blink
+        self.blink_history.append(blink)
+        self.blink_baseline.append(blink)
+        # Some people (glasses, narrow eyes, squinting at a bright screen) rest above the fixed
+        # limit; follow their resting level so their eyes are never treated as permanently closed.
+        baseline = float(np.percentile(self.blink_baseline, 20))
+        limit = min(0.70, max(EYE_OPEN_MAX, baseline + 0.25))
+        rising = blink - recent_min > BLINK_RISE
+        if blink >= limit or rising:
+            self.frame_note = f"eyes look closed/squinting (blink score {blink:.2f}) - open them wider"
+            return False
+        return True
+
+    def gaze_before(self, t):
+        older = [g for ts, g in self.gaze_history if ts <= t]
+        if older:
+            return older[-1]
+        return self.gaze_history[0][1] if self.gaze_history else None
+
+    def predict_gaze(self, features, eyes_open):
+        if self.gaze_model is None:
             return None
-        row = self.design_row(features)
-        x = float(row @ self.gaze_model_x)
-        y = float(row @ self.gaze_model_y)
-        # Keep the marker within the application and damp frame-to-frame jitter.
-        x = float(np.clip(x, 0.01, 0.99))
-        y = float(np.clip(y, 0.01, 0.99))
-        if self.last_gaze is not None:
-            alpha = 0.28
-            x = alpha*x + (1-alpha)*self.last_gaze[0]
-            y = alpha*y + (1-alpha)*self.last_gaze[1]
+        now = time.perf_counter()
+
+        # Blink: iris landmarks are unreliable while the eyelids move, so FREEZE the marker
+        # at where it was just before the blink instead of letting it fly around.
+        if not eyes_open:
+            if self.frozen_gaze is None:
+                self.frozen_gaze = self.gaze_before(now - FREEZE_LOOKBACK_SECONDS)
+            self.hold_until = now + REOPEN_HOLD_SECONDS
+            return self.frozen_gaze
+        if self.frozen_gaze is not None:
+            if now < self.hold_until:
+                return self.frozen_gaze
+            # Resume smoothly from the held position (no jump).
+            self.raw_buffer.clear()
+            self.filter_x.reset(self.frozen_gaze[0], now)
+            self.filter_y.reset(self.frozen_gaze[1], now)
+            self.frozen_gaze = None
+        if features is None:
+            return None
+
+        x, y = self.gaze_model.predict_raw(features)
+        self.raw_buffer.append((x, y))
+        mx, my = np.median(np.array(self.raw_buffer), axis=0)  # kills single-frame spikes
+        x = float(np.clip(self.filter_x(float(mx), now), 0.01, 0.99))
+        y = float(np.clip(self.filter_y(float(my), now), 0.01, 0.99))
         self.last_gaze = (x, y)
+        self.gaze_history.append((now, self.last_gaze))
+        while self.gaze_history and now - self.gaze_history[0][0] > 1.0:
+            self.gaze_history.popleft()
         return self.last_gaze
 
     def process_blink(self, result):
-        if not result.face_landmarks:
-            self.closed_since = None
-            return
-        if not result.face_blendshapes:
+        if not result.face_landmarks or not result.face_blendshapes:
             self.closed_since = None
             return
         scores = {c.category_name: c.score for c in result.face_blendshapes[0]}
@@ -651,66 +1020,98 @@ class BlinkDetectionApp:
         if both_closed:
             if self.closed_since is None:
                 self.closed_since = now_ms
+                # Remember what was being looked at BEFORE the eyes closed.
+                self.blink_target = self.pick_blink_target(now_ms / 1000)
             return
         if self.closed_since is not None:
             duration = now_ms - self.closed_since
             self.closed_since = None
-            if MIN_BLINK_DURATION_MS <= duration <= MAX_BLINK_DURATION_MS and now_ms-self.last_blink_time > CLICK_COOLDOWN_MS:
+            target, self.blink_target = self.blink_target, None
+            if MIN_BLINK_DURATION_MS <= duration <= MAX_BLINK_DURATION_MS and now_ms - self.last_blink_time > CLICK_COOLDOWN_MS:
                 self.last_blink_time = now_ms
-                if self.mode == "gaze" and self.selected_index is not None and self.door_dialog is None:
-                    self.confirm_selected("blink")
+                if self.mode != "gaze" or self.door_dialog is not None:
+                    return
+                # Blink clicks the button being looked at; if the gaze wasn't on any
+                # button, fall back to the device that is already selected.
+                index = target if target is not None else self.selected_index
+                if index is not None:
+                    self.click_option(index, "blink")
 
     def update_frame(self):
+        # A single bad frame or exception must never stop the tracking loop (this used to
+        # freeze calibration on the current dot).
+        try:
+            self.process_frame()
+        except Exception as exc:
+            import traceback
+            traceback.print_exc()
+            self.set_status(f"Tracking error: {exc} (details in the terminal)")
+        if self.running and self.cap is not None:
+            self.root.after(4, self.update_frame)  # newest-frame grabber paces the real rate
+
+    def process_frame(self):
         if not self.running or self.cap is None:
             return
-        ok, raw_frame = self.cap.read()
-        if not ok:
-            self.set_status("Unable to read from webcam")
-            self.root.after(30, self.update_frame)
+        if self.grabber is None:
             return
+        raw_frame, self.frame_seq = self.grabber.get(self.frame_seq)
+        if raw_frame is None:  # no new camera frame yet
+            if time.perf_counter() - self.last_frame_time > 3.0:
+                self.set_status("Unable to read from webcam")
+            return
+        self.last_frame_time = time.perf_counter()
 
         # Detect on raw camera frame. The preview is mirrored only for display.
         rgb = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2RGB)
         mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         timestamp_ms = int(time.perf_counter() * 1000)
+        if timestamp_ms <= self.last_ts:  # MediaPipe needs strictly increasing timestamps
+            timestamp_ms = self.last_ts + 1
+        self.last_ts = timestamp_ms
         result = self.landmarker.detect_for_video(mp_image, timestamp_ms)
 
+        self.frame_note = ""
+        eyes_open = self.eyes_open_state(result)
         features = self.extract_features(result.face_landmarks[0]) if result.face_landmarks else None
+        if not result.face_landmarks:
+            self.frame_note = "no face detected - move into the camera view"
+        elif features is None:
+            self.frame_note = "eyes not clearly visible - face the camera"
         now = time.perf_counter()
-        self.advance_calibration(features, now)
-        gaze = self.predict_gaze(features) if not self.calibrating else None
+        self.advance_calibration(features if eyes_open else None, now)
+        gaze = self.predict_gaze(features, eyes_open) if not self.calibrating else None
         if self.mode == "gaze":
             self.update_gaze_selection(gaze)
             self.process_blink(result)
 
-        display = cv2.flip(raw_frame, 1)
-        display = cv2.resize(display, (PREVIEW_W, PREVIEW_H))
-
+        self.frame_count += 1
+        show_hint = False
         if gaze is not None and not self.calibrating:
             self.show_gaze_marker(*gaze)
         elif self.calibrating:
             self.hide_gaze_marker()
-        elif result.face_landmarks and self.gaze_model_x is None:
-            cv2.putText(display, "Click Calibrate gaze", (12, 30), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.7, (0,255,255), 2, cv2.LINE_AA)
+        elif result.face_landmarks and self.gaze_model is None:
+            show_hint = True
 
         if not result.face_landmarks:
             self.set_status("No face detected - move into the camera view.")
         elif self.calibrating:
             self.set_status(f"Application calibration point {self.calibration_index+1}/{len(TARGETS)}. Keep looking at the yellow target.")
-        elif self.gaze_model_x is None:
+        elif self.gaze_model is None:
             self.set_status("Face detected. Click 'Calibrate gaze' to calibrate across this application window.")
         elif gaze is not None:
-            self.set_status("Calibrated gaze tracking active. The cyan marker follows your estimated gaze inside this application window.")
+            self.set_status("Gaze tracking active - " + self.calibration_quality + ". Blink for 0.5-1s to click.")
 
-        # Show a compact preview without recording camera images.
-        if self.mode == "gaze":
-            small = cv2.resize(display, (260, 165))
+        # Compact preview (not recorded). Refreshed every 3rd frame: converting and drawing an
+        # image every frame costs time the gaze marker needs.
+        if self.mode == "gaze" and self.frame_count % 3 == 0:
+            small = cv2.resize(cv2.flip(raw_frame, 1), (260, 165), interpolation=cv2.INTER_AREA)
+            if show_hint:
+                cv2.putText(small, "Click Calibrate gaze", (8, 22), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.5, (0, 255, 255), 1, cv2.LINE_AA)
             photo = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(small, cv2.COLOR_BGR2RGB)))
             self.video_label.configure(image=photo, text="")
             self.video_label.image = photo
-        if self.running:
-            self.root.after(35, self.update_frame)
 
     def close_resources(self):
         self.running = False
@@ -721,6 +1122,9 @@ class BlinkDetectionApp:
             self.calibration_window = None
             self.calibration_canvas = None
         self.hide_gaze_marker()
+        if self.grabber is not None:
+            self.grabber.stop()
+            self.grabber = None
         if self.cap is not None:
             self.cap.release()
             self.cap = None
