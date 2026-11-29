@@ -4,8 +4,7 @@
 This document will define the functional & non-functional requirements for the Look to Control prototype.
 The requirements will be refined as research, design and implementation progress.
 
-## 2. Functional requirements
-2. Functional Requirements
+## 2. Functional Requirements
 
  Functional requirements describe the main features and actions the system should support.
 
@@ -29,7 +28,7 @@ The requirements will be refined as research, design and implementation progress
 
 10. The system should consider alternative ways of confirming an action if gaze interaction is not working reliably.
 
-##3. Non-Functional Requirements
+## 3. Non-Functional Requirements
 
 Non-functional requirements describe how the system should work and what qualities it should provide.
 
