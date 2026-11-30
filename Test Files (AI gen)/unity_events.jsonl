@@ -11,3 +11,11 @@
 {"event": "device_action", "device_id": "fan", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-11-30T14:30:43.298649+00:00"}
 {"event": "device_action", "device_id": "lights", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-11-30T14:32:16.368934+00:00"}
 {"event": "device_action", "device_id": "tv", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-11-30T14:32:25.954851+00:00"}
+{"event": "device_action", "device_id": "lights", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-11-30T23:12:32.037159+00:00"}
+{"event": "device_action", "device_id": "lights", "action": "turn_off", "state": "Off", "source": "mouse", "timestamp_utc": "2026-11-30T23:12:36.499651+00:00"}
+{"event": "device_action", "device_id": "tv", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-11-30T23:14:27.917689+00:00"}
+{"event": "device_action", "device_id": "tv", "action": "turn_off", "state": "Off", "source": "mouse", "timestamp_utc": "2026-11-30T23:14:30.796923+00:00"}
+{"event": "device_action", "device_id": "speaker", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-11-30T23:15:52.763915+00:00"}
+{"event": "device_action", "device_id": "speaker", "action": "turn_off", "state": "Off", "source": "mouse", "timestamp_utc": "2026-11-30T23:15:55.568961+00:00"}
+{"event": "device_action", "device_id": "fan", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-11-30T23:15:56.537289+00:00"}
+{"event": "device_action", "device_id": "fan", "action": "turn_off", "state": "Off", "source": "mouse", "timestamp_utc": "2026-11-30T23:15:58.595567+00:00"}
