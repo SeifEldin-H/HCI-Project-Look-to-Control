@@ -2,7 +2,7 @@
 # Based on Seif's existing Python/MediaPipe gaze and blink prototype.
 # The 2D floor plan is a visual reference, not a Unity scene or direct integration.
 # Privacy: camera begins OFF. No gaze positions or video are written to disk.
-# this file was made with chatgpt and claude
+# this file was made with chatgpt
 """
 Blink Detection and Gaze Tracking
 Python translation of the supplied HTML + JavaScript application.
@@ -28,6 +28,7 @@ import math
 import threading
 import json
 import socket
+import struct
 from collections import deque
 from datetime import datetime, timezone
 import time
@@ -217,6 +218,108 @@ HIT_HISTORY_SECONDS = 1.0
 
 MARKER_SIZE = 52  # on-screen gaze ring (pixels)
 
+# Live view of the Unity scene (sent by FrameStreamer.cs). Set UNITY_VIEW_PORT=0 to disable.
+UNITY_VIEW_HOST = os.environ.get("UNITY_VIEW_HOST", "127.0.0.1")
+UNITY_VIEW_PORT = int(os.environ.get("UNITY_VIEW_PORT", "8788") or "0")
+UNITY_VIEW_SIZE = (445, 332)   # same as the room canvas it covers
+UNITY_FLIP_VERTICAL = False    # set True if the Unity image appears upside down
+
+
+class UnityFrameClient:
+    """Connects to Unity's FrameStreamer and keeps the newest decoded frame.
+
+    Reconnects automatically, so it doesn't matter whether Unity or this app starts first.
+    Frames arrive as [4-byte big-endian length][JPEG bytes].
+    It also keeps a human-readable `state`/`detail` explaining why no picture is showing.
+    """
+
+    def __init__(self, host, port, size, recv_timeout=3.0):
+        self.host, self.port, self.size = host, port, size
+        self.recv_timeout = recv_timeout
+        self.lock = threading.Lock()
+        self.frame = None
+        self.seq = 0
+        self.last_time = None
+        self.alive = True
+        self.state = "connecting"
+        self.detail = f"Looking for Unity at {host}:{port}..."
+        threading.Thread(target=self._loop, name="UnityFrameClient", daemon=True).start()
+
+    def _set(self, state, detail):
+        with self.lock:
+            changed = (state, detail) != (self.state, self.detail)
+            self.state, self.detail = state, detail
+        if changed:
+            print(f"[Unity view] {detail}", flush=True)  # also visible in the terminal
+
+    def status(self):
+        with self.lock:
+            return self.state, self.detail
+
+    @staticmethod
+    def _recv_exact(sock, n):
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                raise ConnectionError("Unity closed the connection")
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _loop(self):
+        while self.alive:
+            connected = False
+            try:
+                with socket.create_connection((self.host, self.port), timeout=1.0) as sock:
+                    connected = True
+                    sock.settimeout(self.recv_timeout)
+                    # Keep an earlier explanation ("no frames", "bad JPEG") on screen until frames
+                    # really arrive, instead of flipping back to "connected" on every reconnect.
+                    if self.state in ("connecting", "refused", "unreachable"):
+                        self._set("connected", "Connected to Unity, waiting for the first frame...")
+                    while self.alive:
+                        (length,) = struct.unpack(">I", self._recv_exact(sock, 4))
+                        if length <= 0 or length > 8_000_000:
+                            raise ValueError(f"bad frame length {length} (is something else using port {self.port}?)")
+                        data = self._recv_exact(sock, length)
+                        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+                        if img is None:
+                            self._set("error", "Unity sent a frame that is not a valid JPEG image.")
+                            continue
+                        if UNITY_FLIP_VERTICAL:
+                            img = cv2.flip(img, 0)
+                        img = cv2.resize(img, self.size, interpolation=cv2.INTER_AREA)
+                        rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+                        with self.lock:
+                            self.frame, self.last_time = rgb, time.perf_counter()
+                            self.seq += 1
+                        self._set("receiving", "Receiving frames from Unity.")
+            except ConnectionRefusedError:
+                self._set("refused", f"Nothing is listening on {self.host}:{self.port}. In Unity: add the "
+                                     "FrameStreamer component to the scene, enable it, and press Play.")
+            except socket.timeout:
+                # Keep a more specific earlier explanation (bad JPEG, no frames) instead of replacing it.
+                if connected and self.state in ("connected", "receiving"):
+                    self._set("silent", "Connected, but Unity sent no frames for a few seconds. Check "
+                                        "FrameStreamer's Source Camera and that Play mode is running (not paused).")
+                elif not connected and self.state not in ("silent", "error"):
+                    self._set("unreachable", f"Could not reach Unity at {self.host}:{self.port} (timed out).")
+            except Exception as exc:  # never let this thread die silently
+                self._set("error", f"{type(exc).__name__}: {exc}")
+            if self.alive:
+                time.sleep(1.0)
+
+    def get(self, last_seq):
+        """(frame or None if nothing new, seq, seconds since the last frame or None if never)."""
+        with self.lock:
+            age = None if self.last_time is None else time.perf_counter() - self.last_time
+            if self.frame is None or self.seq == last_seq:
+                return None, last_seq, age
+            return self.frame, self.seq, age
+
+    def stop(self):
+        self.alive = False
+
 
 class LatestFrameGrabber:
     """Reads the camera on a background thread and keeps only the NEWEST frame.
@@ -392,8 +495,12 @@ class BlinkDetectionApp:
         self.room_canvas = tk.Canvas(right, width=445, height=332, bg="#fff4d9",
                                      highlightthickness=1, highlightbackground="#d8c8a9")
         self.room_canvas.pack(anchor="w", pady=(0, 8))
-        tk.Label(right, text="Room layout: click a device to select it. This is a 2D reference for Unity.",
-                 bg=self.BG, fg="#53677d", font=("Arial", 10), wraplength=440).pack(anchor="w")
+        self.room_caption = tk.Label(right, text=self.CAPTION_2D,
+                 bg=self.BG, fg="#53677d", font=("Arial", 10), wraplength=440,
+                 height=4, justify="left", anchor="nw")
+        self.room_caption.pack(anchor="w", fill="x")
+        # Live Unity picture: placed over the 2D plan only while frames are arriving.
+        self.unity_label = tk.Label(right, bg="black", bd=0)
 
         preview_row = tk.Frame(right, bg=self.BG)
         preview_row.pack(fill="x", pady=(12, 0))
@@ -420,6 +527,49 @@ class BlinkDetectionApp:
         tk.Label(controls, text="Gaze selects · deliberate blink confirms · door requires extra click",
                  bg=self.BG, fg="#52657a", font=("Arial", 10)).pack(side="right")
         self.refresh_cards()
+
+        self.unity_visible = False
+        self.unity_seq = 0
+        self._caption_text = None
+        self.unity_client = (UnityFrameClient(UNITY_VIEW_HOST, UNITY_VIEW_PORT, UNITY_VIEW_SIZE)
+                             if UNITY_VIEW_PORT > 0 else None)
+        if self.unity_client is not None:
+            self.update_unity_view()
+
+    CAPTION_2D = "Room layout: click a device to select it. This is a 2D reference for Unity."
+    CAPTION_LIVE = "Live view from Unity. Use the device buttons (or gaze + blink) to control it."
+
+    def set_room_caption(self, text):
+        if text != self._caption_text:
+            self._caption_text = text
+            self.room_caption.configure(text=text)
+
+    def update_unity_view(self):
+        """Show Unity's frames while they arrive; otherwise show the 2D plan and say why."""
+        try:
+            frame, seq, age = self.unity_client.get(self.unity_seq)
+            live = age is not None and age < 2.0
+            if live and not self.unity_visible:
+                self.unity_label.place(in_=self.room_canvas, x=0, y=0, relwidth=1, relheight=1)
+                self.unity_label.lift()  # make sure it sits above the 2D plan
+                self.unity_visible = True
+            elif not live and self.unity_visible:
+                self.unity_label.place_forget()
+                self.unity_visible = False
+            if frame is not None:
+                photo = ImageTk.PhotoImage(Image.fromarray(frame))
+                self.unity_label.configure(image=photo)
+                self.unity_label.image = photo  # keep a reference or Tk drops it
+                self.unity_seq = seq
+            if live:
+                self.set_room_caption(self.CAPTION_LIVE)
+            else:
+                _, detail = self.unity_client.status()
+                self.set_room_caption(f"{self.CAPTION_2D}\nUnity view: {detail}")
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        self.root.after(33, self.update_unity_view)
 
     def state_text(self, device_id):
         val = self.device_states[device_id]
@@ -670,6 +820,8 @@ class BlinkDetectionApp:
         for i, (x1, y1, x2, y2) in enumerate(self.button_rects):
             if x1 <= abs_x <= x2 and y1 <= abs_y <= y2:
                 return i
+        if self.unity_visible:
+            return None  # the 2D room items are covered by the Unity picture
         cx = abs_x - self.canvas_origin[0]
         cy = abs_y - self.canvas_origin[1]
         for i, (device_id, _) in enumerate(self.DEVICES):
@@ -1133,6 +1285,8 @@ class BlinkDetectionApp:
             self.landmarker = None
 
     def close(self):
+        if self.unity_client is not None:
+            self.unity_client.stop()
         self.close_resources()
         self.root.destroy()
 
