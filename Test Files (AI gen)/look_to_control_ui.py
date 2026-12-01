@@ -230,6 +230,16 @@ class GazeModel:
 # Blink-to-click: while the eyes are closing the gaze estimate is unreliable, so the
 # button that gets clicked is the one the user was looking at just BEFORE the blink began.
 GAZE_LOOKBACK_SECONDS = 0.15
+# A blink acts on what you were *steadily* looking at: the button must hold the majority of the
+# gaze for this long (ending just before the eyes closed). A marker that merely brushes a
+# neighbouring button for a frame or two can no longer steal the click.
+BLINK_TARGET_STABLE_SECONDS = 0.30
+BLINK_TARGET_MIN_FRACTION = 0.6
+# The "Confirm selected action" button is a gaze target too. Its hit area is enlarged by this
+# many pixels all round, because webcam gaze is coarse and the button sits just below the others.
+CONFIRM_HIT = "confirm"
+CONFIRM_HIT_MARGIN = 30
+CONFIRM_BG, CONFIRM_BG_HOVER = "#c7d9ee", "#8fb8e8"
 HIT_HISTORY_SECONDS = 1.0
 
 
@@ -510,6 +520,10 @@ class BlinkDetectionApp:
         self.geom_dirty = True
         self.geom_time = 0.0
         self.button_rects = []
+        self.confirm_rect = None
+        self.confirm_hover = False
+        self.blink_note = ""          # what the app made of the last deliberate-looking blink
+        self.blink_note_until = 0.0
         self.canvas_origin = (0, 0)
         self.root.bind("<Configure>", lambda e: setattr(self, "geom_dirty", True), add="+")
         self.raw_buffer = deque(maxlen=MEDIAN_WINDOW)
@@ -585,7 +599,7 @@ class BlinkDetectionApp:
                                        command=lambda: self.confirm_selected("mouse"))
         self.confirm_button.pack(fill="x", padx=5, pady=(0, 8), ipady=12)
 
-        tk.Label(right, text="Virtual living room — top-down view", bg=self.BG,
+        tk.Label(right, text="Virtual living room — Unity view", bg=self.BG,
                  fg=self.NAVY, font=("Arial", 15, "bold")).pack(anchor="w", pady=(0, 8))
         self.room_canvas = tk.Canvas(right, width=445, height=332, bg="#fff4d9",
                                      highlightthickness=1, highlightbackground="#d8c8a9")
@@ -867,6 +881,7 @@ class BlinkDetectionApp:
             self.start_app()
 
     def enable_mouse_mode(self):
+        self.set_confirm_hover(False)
         self.running = False
         self.mode = "mouse"
         self.closed_since = None
@@ -902,6 +917,10 @@ class BlinkDetectionApp:
                                   b.winfo_rooty() + b.winfo_height())
                                  for b in self.option_buttons]
             self.canvas_origin = (self.room_canvas.winfo_rootx(), self.room_canvas.winfo_rooty())
+            cx, cy = self.confirm_button.winfo_rootx(), self.confirm_button.winfo_rooty()
+            m = CONFIRM_HIT_MARGIN
+            self.confirm_rect = (cx - m, cy - m, cx + self.confirm_button.winfo_width() + m,
+                                 cy + self.confirm_button.winfo_height() + m)
             self.geom_dirty = False
             self.geom_time = now
         return self.geom
@@ -914,6 +933,10 @@ class BlinkDetectionApp:
         for i, (x1, y1, x2, y2) in enumerate(self.button_rects):
             if x1 <= abs_x <= x2 and y1 <= abs_y <= y2:
                 return i
+        if self.confirm_rect is not None:
+            x1, y1, x2, y2 = self.confirm_rect
+            if x1 <= abs_x <= x2 and y1 <= abs_y <= y2:
+                return CONFIRM_HIT
         if self.unity_visible:
             return None  # the 2D room items are covered by the Unity picture
         cx = abs_x - self.canvas_origin[0]
@@ -930,10 +953,35 @@ class BlinkDetectionApp:
             self.hit_history.popleft()
 
     def pick_blink_target(self, closure_start):
-        """The button looked at shortly before the eyes started closing."""
-        cutoff = closure_start - GAZE_LOOKBACK_SECONDS
-        earlier = [hit for t, hit in self.hit_history if t <= cutoff]
-        return earlier[-1] if earlier else None
+        """The button that held the gaze for the moments before the eyes started closing.
+
+        Uses a short window ending GAZE_LOOKBACK_SECONDS before the closure (the first closing
+        frames are distorted) and requires one button to hold most of it, so a stray frame on a
+        neighbouring button doesn't decide the click. None = not clearly on any button.
+        """
+        end = closure_start - GAZE_LOOKBACK_SECONDS
+        window = [hit for t, hit in self.hit_history if end - BLINK_TARGET_STABLE_SECONDS <= t <= end]
+        if not window:
+            return None
+        best = max(set(window), key=window.count)
+        if best is None or window.count(best) / len(window) < BLINK_TARGET_MIN_FRACTION:
+            return None
+        return best
+
+    def set_confirm_hover(self, on):
+        """Light up the Confirm button while the gaze is on it, so you can see a blink will press it."""
+        on = bool(on) and self.selected_index is not None
+        if on != self.confirm_hover:
+            self.confirm_hover = on
+            self.confirm_button.configure(bg=CONFIRM_BG_HOVER if on else CONFIRM_BG,
+                                          relief="sunken" if on else "raised")
+
+    def confirm_from_blink(self):
+        if self.selected_index is None:
+            self.feedback.set("Nothing to confirm\nLook at a device until it is highlighted, then blink on Confirm.")
+        else:
+            self.confirm_selected("blink")
+        self.clicked_hit = CONFIRM_HIT  # stay quiet here until the user looks away
 
     def click_option(self, index, source):
         """Select a device and activate it in one step (what a blink 'click' does)."""
@@ -946,12 +994,14 @@ class BlinkDetectionApp:
     def update_gaze_selection(self, gaze):
         if gaze is None or self.mode != "gaze" or self.door_dialog is not None:
             self.gaze_candidate = None
+            self.set_confirm_hover(False)
             return
         if self.closed_since is not None:
             return  # eyes are closed: the gaze estimate is garbage, don't let it move the selection
         hit = self.find_gaze_hit(gaze)
         now = time.perf_counter()
         self.record_gaze_hit(hit, now)
+        self.set_confirm_hover(hit == CONFIRM_HIT)
 
         if hit is not None and hit == self.clicked_hit:
             self.gaze_candidate = None
@@ -961,7 +1011,8 @@ class BlinkDetectionApp:
         if hit != self.gaze_candidate:
             self.gaze_candidate = hit
             self.gaze_candidate_since = now
-        elif hit is not None and now - self.gaze_candidate_since > 0.7 and hit != self.selected_index:
+        elif (hit is not None and hit != CONFIRM_HIT and now - self.gaze_candidate_since > 0.7
+              and hit != self.selected_index):
             self.select_option(hit, source="gaze")  # dwell = highlight/preview only
 
     def start_app(self):
@@ -1329,8 +1380,17 @@ class BlinkDetectionApp:
             self.gaze_history.popleft()
         return self.last_gaze
 
+    def note_blink(self, text):
+        """Say what happened to a blink (status bar + terminal) so a 'missed' blink is explained."""
+        self.blink_note = text
+        self.blink_note_until = time.perf_counter() + 4.0
+        print(f"[Blink] {text}", flush=True)
+
     def process_blink(self, result):
         if not result.face_landmarks or not result.face_blendshapes:
+            if self.closed_since is not None:
+                self.note_blink("the face was lost while your eyes were closed, so the blink was not counted "
+                                "(more light on your face usually helps)")
             self.closed_since = None
             return
         scores = {c.category_name: c.score for c in result.face_blendshapes[0]}
@@ -1343,19 +1403,39 @@ class BlinkDetectionApp:
                 # Remember what was being looked at BEFORE the eyes closed.
                 self.blink_target = self.pick_blink_target(now_ms / 1000)
             return
-        if self.closed_since is not None:
-            duration = now_ms - self.closed_since
-            self.closed_since = None
-            target, self.blink_target = self.blink_target, None
-            if MIN_BLINK_DURATION_MS <= duration <= MAX_BLINK_DURATION_MS and now_ms - self.last_blink_time > CLICK_COOLDOWN_MS:
-                self.last_blink_time = now_ms
-                if self.mode != "gaze" or self.door_dialog is not None:
-                    return
-                # Blink clicks the button being looked at; if the gaze wasn't on any
-                # button, fall back to the device that is already selected.
-                index = target if target is not None else self.selected_index
-                if index is not None:
-                    self.click_option(index, "blink")
+        if self.closed_since is None:
+            return
+
+        duration = now_ms - self.closed_since
+        self.closed_since = None
+        target, self.blink_target = self.blink_target, None
+        secs = duration / 1000.0
+        if duration < MIN_BLINK_DURATION_MS:
+            if duration >= 300:  # ordinary blinks are shorter than this; only explain near-misses
+                self.note_blink(f"{secs:.2f} s is too short - hold the blink for {MIN_BLINK_DURATION_MS/1000:.1f}-{MAX_BLINK_DURATION_MS/1000:.1f} s")
+            return
+        if duration > MAX_BLINK_DURATION_MS:
+            self.note_blink(f"{secs:.2f} s is too long - keep it under {MAX_BLINK_DURATION_MS/1000:.1f} s")
+            return
+        if now_ms - self.last_blink_time <= CLICK_COOLDOWN_MS:
+            self.note_blink(f"{secs:.2f} s ignored: too soon after the previous click")
+            return
+        self.last_blink_time = now_ms
+        if self.mode != "gaze" or self.door_dialog is not None:
+            return
+
+        # Blink acts on the button you were steadily looking at; if the gaze wasn't clearly on
+        # any button, fall back to the device that is already highlighted.
+        index = target if target is not None else self.selected_index
+        if index == CONFIRM_HIT:
+            self.note_blink(f"{secs:.2f} s -> pressed Confirm" if self.selected_index is not None
+                            else f"{secs:.2f} s -> Confirm, but no device is highlighted")
+            self.confirm_from_blink()
+        elif index is not None:
+            self.note_blink(f"{secs:.2f} s -> clicked {self.DEVICES[index][1]}")
+            self.click_option(index, "blink")
+        else:
+            self.note_blink(f"{secs:.2f} s counted, but you were not looking at a button and no device is highlighted")
 
     def update_frame(self):
         # A single bad frame or exception must never stop the tracking loop (this used to
@@ -1422,7 +1502,8 @@ class BlinkDetectionApp:
             self.set_status("Face detected. Click 'Calibrate gaze' to calibrate across this application window.")
         elif gaze is not None:
             adjusted = f" (fine-tuned by {self.correction_count} clicks)" if self.correction_count else ""
-            self.set_status("Gaze tracking active - " + self.calibration_quality + adjusted + ". Blink for 0.5-1s to click.")
+            last = f"   Last blink: {self.blink_note}" if time.perf_counter() < self.blink_note_until else ""
+            self.set_status("Gaze tracking active - " + self.calibration_quality + adjusted + ". Blink for 0.5-1s to click." + last)
 
         # Compact preview (not recorded). Refreshed every 3rd frame: converting and drawing an
         # image every frame costs time the gaze marker needs.
