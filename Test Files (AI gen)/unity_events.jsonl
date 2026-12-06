@@ -22,3 +22,9 @@
 {"event": "device_action", "device_id": "fan", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-12-01T11:17:58.265220+00:00"}
 {"event": "device_action", "device_id": "fan", "action": "turn_off", "state": "Off", "source": "mouse", "timestamp_utc": "2026-12-01T11:18:00.764725+00:00"}
 {"event": "device_action", "device_id": "tv", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-01T11:20:04.535192+00:00"}
+{"event": "device_action", "device_id": "tv", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-01T12:48:42.012134+00:00"}
+{"event": "device_action", "device_id": "lights", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-01T12:49:17.967759+00:00"}
+{"event": "device_action", "device_id": "tv", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-01T13:34:20.818809+00:00"}
+{"event": "device_action", "device_id": "speaker", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-01T13:34:34.459987+00:00"}
+{"event": "device_action", "device_id": "lights", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-01T13:34:58.852114+00:00"}
+{"event": "device_action", "device_id": "fan", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-01T13:35:18.133056+00:00"}
