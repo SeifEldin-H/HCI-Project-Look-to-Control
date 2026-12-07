@@ -41,7 +41,7 @@ import mediapipe as mp
 import numpy as np
 from PIL import Image, ImageTk
 
-BLINK_THRESHOLD = 0.65
+BLINK_THRESHOLD = 0.45
 MIN_BLINK_DURATION_MS = 500
 MAX_BLINK_DURATION_MS = 1200
 CLICK_COOLDOWN_MS = 900
