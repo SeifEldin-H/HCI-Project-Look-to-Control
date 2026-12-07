@@ -645,7 +645,6 @@ class VoiceCommandListener:
             self._set("error", f"{type(exc).__name__}: {exc}")
         finally:
             self.alive = False
-# ===== VOICE RECOGNITION BACKEND END =====
 
 
 class BlinkDetectionApp:
