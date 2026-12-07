@@ -462,7 +462,7 @@ def ensure_model():
     return MODEL_PATH
 
 
-# ===== VOICE RECOGNITION BACKEND START (no Tk, no UI; offline, nothing is written to disk) =====
+# VOICE RECOGNITION BACKEND START (no Tk, no UI; offline, nothing is written to disk)
 # Needs:  pip install vosk sounddevice
 # The small English model is downloaded automatically on first use (like the face model).
 # Audio is processed in memory only and is never saved. Only the recognised command is kept.
