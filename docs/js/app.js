@@ -1,0 +1,496 @@
+// Look to Control (browser): wires the webcam, MediaPipe, the gaze/blink logic, the device UI
+// and the Unity WebGL scene together. All video processing stays in the browser.
+import { MEDIAPIPE, UNITY } from "./config.js";
+import { TARGETS, CAL, extractGazeFeatures } from "./gaze-core.js";
+import { GazeTracker, DwellSelector, BlinkClicker, CONFIRM, CLICK } from "./tracker.js";
+import { VoiceListener } from "./voice.js";
+import { SmartHome, DEVICES, CalibrationSession, qualityText } from "./controller.js";
+import { UnityBridge, toUnityCommand } from "./unity-bridge.js";
+
+const $ = (id) => document.getElementById(id);
+const el = {
+  grid: $("device-grid"), feedback: $("feedback"), confirm: $("confirm-btn"),
+  stage: $("stage"), caption: $("stage-caption"), unityCanvas: $("unity-canvas"),
+  loading: $("unity-loading"), barFill: $("unity-bar-fill"), loadMsg: $("unity-msg"),
+  video: $("preview"), cameraHolder: document.querySelector(".camera-holder"),
+  status: $("status"), label: $("tracking-label"),
+  trackBtn: $("tracking-btn"), calBtn: $("calibrate-btn"), mouseBtn: $("mouse-btn"),
+  ring: $("gaze-ring"), cal: $("calibration"), calCanvas: $("cal-canvas"), calCancel: $("cal-cancel"),
+  modal: $("door-modal"), doorTitle: $("door-title"), doorConfirm: $("door-confirm"), doorCancel: $("door-cancel"),
+  log: $("log"), voiceBtn: $("voice-btn"), voiceStatus: $("voice-status"),
+};
+const RING = 52;
+const CONFIRM_MARGIN = 30;           // px: the Confirm button's gaze target is bigger than the button
+const MARKER_SMOOTHING_S = 0.012;    // the ring is redrawn every frame and eased toward the newest estimate
+const CAPTION_PLAN = "Room layout: click a device to select it. This is a 2D reference for the 3D scene.";
+const CAPTION_UNITY = "Live 3D scene. Use the device buttons (or gaze + blink) to control it.";
+
+// ------------------------------------------------------------------ state
+let mode = "mouse";            // "mouse" | "gaze"
+let running = false;
+let landmarker = null, stream = null;
+let calibration = null;
+let calibrationQuality = "";
+let frameNote = "";
+let lastVideoTime = -1, lastTs = 0;
+let markerTarget = null, markerDisp = null, markerTimeMs = 0, markerPos = null;
+let fpsCount = 0, fpsStart = 0;
+let blinkNote = "", blinkNoteUntil = 0;   // what the app made of the last deliberate-looking blink
+let confirmHover = false;
+let voiceOn = false;
+const tracker = new GazeTracker();
+const dwell = new DwellSelector();
+const clicker = new BlinkClicker();
+
+// ------------------------------------------------------------------ devices + Unity
+let unity = null;
+
+const home = new SmartHome({ onEvent: handleEvent, onChange: render });
+
+function handleEvent(evt) {
+  const cmd = toUnityCommand(evt);
+  const sent = cmd && unity ? unity.send(cmd) : false;
+  const line = `${evt.timestamp_utc.slice(11, 19)}  ${evt.device_id}/${evt.action} (${evt.source})` +
+               (cmd ? (sent ? "  -> Unity" : "  (Unity not ready)") : "  (no Unity object)");
+  const lines = el.log.textContent === "No events yet." ? [] : el.log.textContent.split("\n");
+  lines.push(line);
+  el.log.textContent = lines.slice(-30).join("\n");
+}
+
+function setStatus(msg) { if (el.status.textContent !== msg) el.status.textContent = msg; }
+
+// ------------------------------------------------------------------ rendering
+const cards = DEVICES.map(([id, name], i) => {
+  const b = document.createElement("button");
+  b.className = "device-card"; b.dataset.device = id; b.type = "button";
+  b.innerHTML = '<span class="dc-name"></span><span class="dc-state"></span>';
+  b.querySelector(".dc-name").textContent = name;
+  b.addEventListener("click", () => home.select(i, "mouse"));
+  el.grid.appendChild(b);
+  return b;
+});
+const planItems = [...document.querySelectorAll("#room-plan [data-device]")];
+planItems.forEach((n) => n.addEventListener("click", () => {
+  home.select(DEVICES.findIndex(([d]) => d === n.dataset.device), "mouse");
+}));
+
+function render() {
+  DEVICES.forEach(([id], i) => {
+    const active = home.selectedIndex === i, success = home.flashDevice === id;
+    const b = cards[i];
+    b.classList.toggle("selected", active);
+    b.classList.toggle("success", success);
+    b.classList.toggle("danger", id === "door_lock" && active && !success);
+    b.querySelector(".dc-state").textContent = home.stateText(id) + (active ? "  ·  Selected" : "");
+  });
+  const chosenId = home.selectedIndex === null ? null : DEVICES[home.selectedIndex][0];
+  planItems.forEach((n) => {
+    const chosen = n.dataset.device === chosenId;
+    n.classList.toggle("chosen", chosen);
+    n.classList.toggle("danger", chosen && chosenId === "door_lock");
+  });
+  el.confirm.disabled = home.selectedIndex === null;
+  el.feedback.textContent = home.feedback;
+
+  const pending = home.doorPending;
+  if (pending && el.modal.hidden) {
+    el.doorTitle.textContent = `${pending[0].toUpperCase()}${pending.slice(1)} the door?`;
+    el.doorConfirm.textContent = `Confirm ${pending}`;
+    el.modal.hidden = false;
+    el.doorCancel.focus();
+  } else if (!pending && !el.modal.hidden) {
+    el.modal.hidden = true;
+  }
+  targetsStamp = 0; // layout may have changed: refresh gaze targets
+}
+
+el.confirm.addEventListener("click", () => home.confirm("mouse"));
+el.doorCancel.addEventListener("click", () => home.cancelDoor());
+el.doorConfirm.addEventListener("click", () => home.confirmDoor()); // only a real click/tap can do this
+window.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (calibration) cancelCalibration("Calibration cancelled.");
+  else if (home.doorPending) home.cancelDoor();
+});
+
+// ------------------------------------------------------------------ gaze hit-testing (cached rects)
+let targetRects = [], targetsStamp = 0;
+function refreshTargets() {
+  targetRects = [];
+  const add = (n, hit, margin = 0) => {
+    const r = n.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return; // hidden (e.g. the plan while Unity is showing)
+    targetRects.push({ i: hit, l: r.left - margin, t: r.top - margin, r: r.right + margin, b: r.bottom + margin });
+  };
+  const idx = (n) => DEVICES.findIndex(([d]) => d === n.dataset.device);
+  document.querySelectorAll("#device-grid [data-device]").forEach((n) => add(n, idx(n)));
+  add(el.confirm, CONFIRM, CONFIRM_MARGIN);   // webcam gaze is coarse: give Confirm a generous target
+  document.querySelectorAll("#room-plan [data-device]").forEach((n) => add(n, idx(n)));
+  targetsStamp = performance.now();
+}
+function findHit(x, y) {
+  if (performance.now() - targetsStamp > 400) refreshTargets();
+  for (const t of targetRects) if (x >= t.l && x <= t.r && y >= t.t && y <= t.b) return t.i;
+  return null;
+}
+window.addEventListener("resize", () => { targetsStamp = 0; });
+window.addEventListener("scroll", () => { targetsStamp = 0; }, { passive: true });
+
+// ------------------------------------------------------------------ gaze ring
+function showRing(x, y) {
+  const px = Math.round(Math.max(0, Math.min(innerWidth - RING, x * innerWidth - RING / 2)));
+  const py = Math.round(Math.max(0, Math.min(innerHeight - RING, y * innerHeight - RING / 2)));
+  if (el.ring.hidden) el.ring.hidden = false;
+  if (!markerPos || markerPos[0] !== px || markerPos[1] !== py) { // skip redundant style writes
+    el.ring.style.transform = `translate(${px}px, ${py}px)`;
+    markerPos = [px, py];
+  }
+}
+const hideRing = () => { el.ring.hidden = true; markerPos = null; };
+
+/** Redraw the ring every display frame, easing toward the newest estimate (the camera gives ~30/s). */
+function renderMarker(tsMs) {
+  const now = tsMs ?? performance.now();
+  if (markerTarget === null || !running || calibration) {
+    if (markerDisp !== null) { markerDisp = null; hideRing(); }
+  } else {
+    if (markerDisp === null) markerDisp = [markerTarget[0], markerTarget[1]];
+    else {
+      const a = 1 - Math.exp(-Math.max((now - markerTimeMs) / 1000, 0.001) / MARKER_SMOOTHING_S);
+      markerDisp[0] += (markerTarget[0] - markerDisp[0]) * a;
+      markerDisp[1] += (markerTarget[1] - markerDisp[1]) * a;
+    }
+    showRing(markerDisp[0], markerDisp[1]);
+  }
+  markerTimeMs = now;
+  requestAnimationFrame(renderMarker);
+}
+
+/** Light up the Confirm button while the gaze is on it, so you can see a blink will press it. */
+function setConfirmHover(on) {
+  on = on && home.selectedIndex !== null;
+  if (on !== confirmHover) { confirmHover = on; el.confirm.classList.toggle("gaze-hover", on); }
+}
+
+function noteBlink(text, nowMs) {
+  blinkNote = text; blinkNoteUntil = nowMs + 4000;
+  console.log(`[Blink] ${text}`);
+}
+
+// ------------------------------------------------------------------ MediaPipe + camera
+async function createLandmarker() {
+  const mod = await import(MEDIAPIPE.bundleUrl);
+  const api = mod.FaceLandmarker ? mod : mod.default;
+  const fileset = await api.FilesetResolver.forVisionTasks(MEDIAPIPE.wasmUrl);
+  const options = (delegate) => ({
+    baseOptions: { modelAssetPath: MEDIAPIPE.modelUrl, delegate },
+    runningMode: "VIDEO", numFaces: 1, outputFaceBlendshapes: true,
+  });
+  try { return await api.FaceLandmarker.createFromOptions(fileset, options("GPU")); }
+  catch (err) {
+    console.warn("GPU delegate unavailable, falling back to CPU:", err);
+    return await api.FaceLandmarker.createFromOptions(fileset, options("CPU"));
+  }
+}
+
+async function startTracking() {
+  if (running) return;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error("camera access needs HTTPS (or localhost) in a modern browser");
+    }
+    el.trackBtn.disabled = true;
+    setStatus("Loading face tracking model…");
+    landmarker ??= await createLandmarker();
+    setStatus("Waiting for camera permission…");
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: "user" },
+      audio: false,
+    });
+    el.video.srcObject = stream;
+    await el.video.play();
+    el.cameraHolder.classList.add("live");
+    running = true; mode = "gaze"; lastVideoTime = -1;
+    el.label.textContent = "Camera On  |  Gaze Mode";
+    el.trackBtn.textContent = "Pause Tracking / Camera Off";
+    el.calBtn.disabled = false;
+    setStatus("Camera ready. Select 'Calibrate gaze' to start eye tracking.");
+    scheduleFrame();
+  } catch (err) {
+    console.error(err);
+    stopTracking();
+    setStatus(`Camera unavailable: ${err.message || err}. Mouse Mode still works.`);
+  } finally {
+    el.trackBtn.disabled = false;
+  }
+}
+
+function stopTracking() {
+  running = false; mode = "mouse";
+  if (calibration) cancelCalibration();
+  stream?.getTracks().forEach((t) => t.stop());
+  stream = null; el.video.srcObject = null;
+  el.cameraHolder.classList.remove("live");
+  markerTarget = null; hideRing(); setConfirmHover(false);
+  tracker.resetFilters(); dwell.reset(); clicker.reset();
+  el.label.textContent = "Camera Off  |  Mouse Mode";
+  el.trackBtn.textContent = "Start Eye Tracking";
+  el.calBtn.disabled = true;
+  setStatus("Camera is off. Mouse mode is ready.");
+}
+
+el.trackBtn.addEventListener("click", () => (running ? stopTracking() : startTracking()));
+el.mouseBtn.addEventListener("click", () => { if (running) stopTracking(); else setStatus("Mouse mode is already active."); });
+
+// ------------------------------------------------------------------ frame loop
+function scheduleFrame() {
+  if (!running) return;
+  if ("requestVideoFrameCallback" in HTMLVideoElement.prototype) el.video.requestVideoFrameCallback(onFrame);
+  else requestAnimationFrame(onFrame);
+}
+
+function onFrame() {
+  if (!running) return;
+  try {
+    if (el.video.readyState >= 2 && el.video.currentTime !== lastVideoTime) {
+      lastVideoTime = el.video.currentTime;
+      processFrame();
+    }
+  } catch (err) { // a bad frame must never stop the loop
+    console.error(err);
+    setStatus(`Tracking error: ${err.message || err} (see the browser console)`);
+  }
+  scheduleFrame();
+}
+
+function processFrame() {
+  const nowMs = performance.now();
+  let ts = Math.round(nowMs); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts; // must strictly increase
+  handleResult(landmarker.detectForVideo(el.video, ts), nowMs);
+}
+
+/** Everything that happens with one MediaPipe result (separate from the camera so it can be tested). */
+function handleResult(result, nowMs) {
+  const now = nowMs / 1000;
+  const lm = result.faceLandmarks?.[0] ?? null;
+  const cats = result.faceBlendshapes?.[0]?.categories ?? null;
+  const scores = {};
+  for (const c of cats ?? []) scores[c.categoryName] = c.score;
+  const bl = scores.eyeBlinkLeft ?? 0, br = scores.eyeBlinkRight ?? 0;
+
+  // measured processing rate, shown in the top bar (a low number = slow camera or PC)
+  fpsCount += 1;
+  if (nowMs - fpsStart >= 1000) {
+    if (running && mode === "gaze") el.label.textContent = `Camera On  |  Gaze Mode  |  ${Math.round((fpsCount * 1000) / (nowMs - fpsStart))} fps`;
+    fpsCount = 0; fpsStart = nowMs;
+  }
+
+  const { open: eyesOpen, note } = tracker.eyesOpenState((bl + br) / 2);
+  const features = lm ? extractGazeFeatures(lm, scores) : null;
+  frameNote = !lm ? "no face detected - move into the camera view"
+    : !features ? "eyes not clearly visible - face the camera"
+    : !eyesOpen ? note : "";
+
+  if (calibration) stepCalibration(features && eyesOpen ? features : null, now);
+
+  const gaze = !calibration && tracker.model ? tracker.predict(features, eyesOpen, now) : null;
+  if (calibration) markerTarget = null;          // renderMarker hides the ring
+  else if (gaze) markerTarget = gaze;            // renderMarker eases the ring toward it
+
+  if (!calibration && mode === "gaze") interact(gaze, !!(lm && cats), bl, br, nowMs, now);
+
+  if (!calibration) {
+    if (!tracker.model) setStatus(lm ? "Face found. Select 'Calibrate gaze' to start eye tracking." : "Camera ready - no face detected yet.");
+    else {
+      const adjusted = tracker.correctionCount ? ` (fine-tuned by ${tracker.correctionCount} clicks)` : "";
+      const last = nowMs < blinkNoteUntil ? `   Last blink: ${blinkNote}` : "";
+      setStatus(`Gaze tracking active - ${calibrationQuality}${adjusted}. Blink ${CLICK.confirmMs / 1000} s on Confirm, ` +
+        `or ${CLICK.minMs / 1000}-${CLICK.maxMs / 1000} s on a device, to click.${last}` +
+        (frameNote && !eyesOpen ? "" : frameNote ? `  (${frameNote})` : ""));
+    }
+  }
+}
+
+/** Dwell highlights a device; a deliberate blink clicks the button you were steadily looking at. */
+function interact(gaze, faceOk, bl, br, nowMs, now) {
+  if (!faceOk) {
+    if (clicker.faceLost()) {
+      noteBlink("the face was lost while your eyes were closed, so the blink was not counted (more light on your face usually helps)", nowMs);
+    }
+    setConfirmHover(false);
+    return;
+  }
+  if (gaze && !home.doorPending) {
+    if (!clicker.isClosed) { // while the eyes are closed the gaze estimate is unreliable
+      const hit = findHit(gaze[0] * innerWidth, gaze[1] * innerHeight);
+      clicker.recordHit(hit, now);
+      setConfirmHover(hit === CONFIRM);
+      const pick = dwell.update(hit, now, home.selectedIndex);
+      if (pick !== null) home.select(pick, "gaze");
+    }
+  } else {
+    dwell.reset(); setConfirmHover(false);
+  }
+
+  const ev = clicker.process(bl, br, nowMs, !home.doorPending);
+  if (ev) onBlinkEvent(ev, nowMs);
+}
+
+function onBlinkEvent(ev, nowMs) {
+  const secs = (ev.durationMs / 1000).toFixed(2);
+  const range = `${CLICK.minMs / 1000}-${CLICK.maxMs / 1000} s`;
+  switch (ev.type) {
+    case "short": return noteBlink(`${secs} s is too short - hold the blink for ${range}`, nowMs);
+    case "long": return noteBlink(`${secs} s is too long - keep it under ${CLICK.maxMs / 1000} s`, nowMs);
+    case "cooldown": return noteBlink(`${secs} s ignored: too soon after the previous click`, nowMs);
+    case "early": return pressConfirm(secs, nowMs);
+    case "click": {
+      if (home.doorPending) return;
+      // The button you were steadily looking at; if the gaze wasn't clearly on any button, fall
+      // back to the device that is already highlighted.
+      const index = ev.target ?? home.selectedIndex;
+      if (index === CONFIRM) return pressConfirm(secs, nowMs);
+      if (index !== null) {
+        noteBlink(`${secs} s -> clicked ${DEVICES[index][1]}`, nowMs);
+        home.click(index, "blink"); dwell.markClicked(index);
+      } else {
+        noteBlink(`${secs} s counted, but you were not looking at a button and no device is highlighted`, nowMs);
+      }
+    }
+  }
+}
+
+function pressConfirm(secs, nowMs) {
+  noteBlink(home.selectedIndex !== null ? `${secs} s -> pressed Confirm` : `${secs} s -> Confirm, but no device is highlighted`, nowMs);
+  home.confirmFromBlink();
+  dwell.markClicked(CONFIRM); // stay quiet on the button until the user looks away
+}
+
+// A mouse click is a free calibration sample: the user was (almost always) looking at it.
+window.addEventListener("pointerdown", (e) => {
+  if (!running || mode !== "gaze" || calibration) return;
+  tracker.learnFromClick(e.clientX / innerWidth, e.clientY / innerHeight, performance.now() / 1000);
+}, true);
+
+// ------------------------------------------------------------------ calibration
+const ctx = el.calCanvas.getContext("2d");
+function sizeCalCanvas() {
+  const dpr = window.devicePixelRatio || 1;
+  el.calCanvas.width = Math.round(innerWidth * dpr);
+  el.calCanvas.height = Math.round(innerHeight * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function startCalibration() {
+  if (!running) return;
+  home.cancelDoor();
+  tracker.setModel(null); dwell.reset(); clicker.reset();
+  calibrationQuality = "";
+  calibration = new CalibrationSession(innerWidth, innerHeight, performance.now() / 1000);
+  el.cal.hidden = false; sizeCalCanvas(); hideRing();
+  setStatus(`Calibration point 1/${TARGETS.length}: look at the yellow target.`);
+}
+
+function cancelCalibration(message) {
+  calibration = null; el.cal.hidden = true;
+  if (message) setStatus(message);
+}
+
+function stepCalibration(features, now) {
+  const info = calibration.advance(features, now);
+  drawCalibration(info);
+  if (info.status === "retry") {
+    setStatus(`Point not captured. Problem: ${frameNote || "keep your eyes open and look at the target"}. Trying again.`);
+  } else if (info.status === "next") {
+    setStatus(`Calibration point ${calibration.index + 1}/${TARGETS.length}: look at the next target.`);
+  } else if (info.status === "done") {
+    const model = info.model;
+    tracker.setModel(model);
+    calibrationQuality = qualityText(model, innerWidth, innerHeight);
+    console.log("Calibration per-point error (px):", model.pointErrors.map(Math.round), "ridge alpha", model.alpha);
+    cancelCalibration();
+    setStatus(`Calibration complete: ${calibrationQuality}.`);
+    dwell.reset(); clicker.reset();
+  }
+}
+
+function drawCalibration(info) {
+  const w = innerWidth, h = innerHeight;
+  ctx.clearRect(0, 0, w, h);
+  ctx.textAlign = "center"; ctx.fillStyle = "#fff"; ctx.font = "bold 20px system-ui, sans-serif";
+  ctx.fillText(`CALIBRATION - Point ${Math.min(calibration.index + 1, TARGETS.length)}/${TARGETS.length}`, w / 2, 44);
+  ctx.fillStyle = "#cfd8e3"; ctx.font = "15px system-ui, sans-serif";
+  ctx.fillText("Keep your head still and relaxed - move only your eyes. Try not to blink.", w / 2, 74);
+
+  const [nx, ny] = calibration.target, x = nx * w, y = ny * h;
+  ctx.beginPath(); ctx.arc(x, y, 22, 0, Math.PI * 2); ctx.fillStyle = "#ffeb3b"; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = "#fff"; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fillStyle = "#111"; ctx.fill();
+
+  ctx.lineWidth = info.elapsed < CAL.settleSeconds ? 3 : 5;
+  if (info.elapsed < CAL.settleSeconds) { // grey ring: eyes are still travelling to the target
+    ctx.strokeStyle = "#666"; ctx.beginPath(); ctx.arc(x, y, 34, 0, Math.PI * 2); ctx.stroke();
+  } else {                                 // green ring fills with CLEAN frames collected
+    const frac = Math.min(1, info.count / CAL.sampleTargetFrames);
+    if (frac > 0) { ctx.strokeStyle = "#00ff88"; ctx.beginPath(); ctx.arc(x, y, 34, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2); ctx.stroke(); }
+  }
+  ctx.font = "13px system-ui, sans-serif"; ctx.fillStyle = frameNote ? "#ff9966" : "#88ddaa";
+  ctx.fillText(`Clean frames ${info.count}/${CAL.sampleTargetFrames}` + (frameNote ? `   -   ${frameNote}` : ""), w / 2, h - 52);
+  ctx.fillStyle = "#9aa7b5"; ctx.fillText("Follow the yellow target - the green ring fills while it is being measured - Esc cancels", w / 2, h - 28);
+}
+
+el.calBtn.addEventListener("click", startCalibration);
+el.calCancel.addEventListener("click", () => cancelCalibration("Calibration cancelled."));
+window.addEventListener("resize", () => { if (calibration) cancelCalibration("Window resized - calibration cancelled. Calibrate again."); });
+
+// ------------------------------------------------------------------ Unity WebGL
+function startUnity() {
+  if (!UNITY.enabled) { el.caption.textContent = CAPTION_PLAN; return; }
+  el.caption.textContent = CAPTION_PLAN;
+  el.loading.hidden = false;
+  unity = new UnityBridge({
+    canvas: el.unityCanvas,
+    onProgress: (p) => { el.barFill.style.width = `${Math.round(p * 100)}%`; el.loadMsg.textContent = `Loading 3D scene… ${Math.round(p * 100)}%`; },
+    onState: (changes) => changes.forEach(({ deviceId, on }) => home.applyExternalState(deviceId, on)),
+    onReady: () => unity.syncAll(home.states), // e.g. the door starts locked in both places
+  });
+  unity.load().then(() => {
+    el.stage.dataset.mode = "unity"; el.loading.hidden = true; el.caption.textContent = CAPTION_UNITY;
+    targetsStamp = 0; // the 2D plan is hidden now: its gaze targets disappear
+  }).catch((err) => {
+    console.info("No Unity build loaded (showing the 2D plan instead):", err.message);
+    unity = null; el.loading.hidden = true;
+    el.caption.textContent = CAPTION_PLAN + " (No Unity build found in docs/unity/Build.)";
+  });
+}
+
+// ------------------------------------------------------------------ voice control
+const voice = new VoiceListener({
+  onCommand: (device, action, text) => home.handleVoice(device, action, text),
+  onStatus: (state, detail) => {
+    voiceOn = state === "starting" || state === "listening";
+    el.voiceBtn.textContent = voiceOn ? "Voice Off" : "Voice On";
+    el.voiceStatus.textContent = detail;
+  },
+});
+if (!VoiceListener.supported) {
+  el.voiceBtn.disabled = true;
+  el.voiceStatus.textContent = "Voice control needs Chrome, Edge or Safari.";
+}
+el.voiceBtn.addEventListener("click", () => (voiceOn ? voice.stop() : voice.start()));
+
+// ------------------------------------------------------------------ boot
+render();
+startUnity();
+requestAnimationFrame(renderMarker);
+window.addEventListener("beforeunload", () => stream?.getTracks().forEach((t) => t.stop()));
+
+// Handy for debugging in the browser console (and used by the automated smoke test).
+window.__lookToControl = {
+  home, tracker, handleResult, voice, renderMarker,
+  get markerDisp() { return markerDisp; }, get markerTarget() { return markerTarget; },
+  get blinkNote() { return blinkNote; },
+  startCalibration, // needs the camera running; see _forceGazeMode for tests
+  _forceGazeMode() { running = true; mode = "gaze"; },
+  get calibration() { return calibration; },
+};

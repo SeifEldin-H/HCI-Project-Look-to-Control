@@ -1,0 +1,11 @@
+{
+  "name": "look-to-control-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Browser version of Look to Control: webcam gaze + blink control of a Unity WebGL smart-home scene.",
+  "scripts": {
+    "test": "node tests/core.test.mjs && node tests/controller.test.mjs && node tests/voice.test.mjs && node tests/app.smoke.test.mjs",
+    "serve": "python3 -m http.server 8000 --directory docs"
+  }
+}

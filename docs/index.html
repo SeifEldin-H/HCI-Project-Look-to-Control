@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Look to Control — Smart Home Prototype</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Look to Control</h1>
+    <span id="tracking-label">Camera Off &nbsp;|&nbsp; Mouse Mode</span>
+  </header>
+
+  <main class="layout">
+    <section class="left">
+      <h2>Smart-home devices</h2>
+      <div id="device-grid" class="device-grid"></div>
+      <div id="feedback" class="feedback" aria-live="polite"></div>
+      <button id="confirm-btn" class="confirm" disabled>Confirm selected action</button>
+    </section>
+
+    <section class="right">
+      <h2>Virtual living room</h2>
+      <div id="stage" class="stage" data-mode="plan">
+        <canvas id="unity-canvas" tabindex="-1"></canvas>
+
+        <!-- 2D plan: shown while Unity loads, or if no Unity build is present -->
+        <svg id="room-plan" viewBox="0 0 445 332" role="img" aria-label="Top-down room plan">
+          <rect x="8" y="8" width="427" height="314" fill="#fff2d6" stroke="#917f6d" stroke-width="3"/>
+          <rect x="168" y="8" width="127" height="10" fill="#a5e5e5" stroke="#4f99a5"/>
+          <text x="231" y="33" class="plan-label" fill="#346473" font-size="9">WINDOW</text>
+          <rect data-device="tv" class="plan-item plan-tv" x="161" y="41" width="140" height="24"/>
+          <text x="231" y="57" class="plan-label" fill="#fff" font-size="11">TV</text>
+          <rect x="90" y="233" width="204" height="53" fill="#aeb5bd" stroke="#667581" stroke-width="2"/>
+          <text x="191" y="265" class="plan-label" fill="#283643" font-size="13">SOFA</text>
+          <line x1="349" y1="322" x2="349" y2="263" stroke="#a68150" stroke-width="4"/>
+          <path d="M350 261 A61 61 0 0 0 289 322" fill="none" stroke="#aa946c" stroke-width="2" stroke-dasharray="4 4"/>
+          <rect data-device="speaker" class="plan-item" x="31" y="74" width="93" height="38"/>
+          <text x="77" y="97" class="plan-label" fill="#182b43" font-size="10">Speaker</text>
+          <rect data-device="lights" class="plan-item plan-lights" x="172" y="125" width="112" height="49"/>
+          <text x="228" y="154" class="plan-label" fill="#182b43" font-size="10">Lights</text>
+          <rect data-device="fan" class="plan-item" x="324" y="122" width="88" height="47"/>
+          <text x="368" y="149" class="plan-label" fill="#182b43" font-size="10">Fan</text>
+          <rect data-device="thermostat" class="plan-item" x="16" y="171" width="104" height="38"/>
+          <text x="68" y="194" class="plan-label" fill="#182b43" font-size="10">Thermostat</text>
+          <rect data-device="door_lock" class="plan-item" x="307" y="271" width="125" height="44"/>
+          <text x="369" y="297" class="plan-label" fill="#182b43" font-size="10">Door Lock</text>
+        </svg>
+
+        <div id="unity-loading" class="unity-loading" hidden>
+          <div class="bar"><div id="unity-bar-fill"></div></div>
+          <span id="unity-msg">Loading 3D scene…</span>
+        </div>
+      </div>
+      <p id="stage-caption" class="caption">Room layout: click a device to select it.</p>
+
+      <div class="preview-row">
+        <div class="camera-holder">
+          <video id="preview" playsinline muted></video>
+          <span id="camera-off">Camera preview off</span>
+        </div>
+        <p id="status" class="status">Camera is off. Mouse mode is ready.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="controls">
+    <button id="tracking-btn">Start Eye Tracking</button>
+    <button id="calibrate-btn" disabled>Calibrate gaze</button>
+    <button id="mouse-btn">Mouse Mode</button>
+    <button id="voice-btn">Voice On</button>
+    <span id="voice-status" class="hint voice-status" aria-live="polite">Voice control is off.</span>
+    <span class="hint">Gaze highlights · blink 0.3 s on Confirm (or ½–1 s on a device) clicks · say "turn on the lights", then "confirm" · the door always needs a mouse click</span>
+  </footer>
+
+  <details class="log-panel">
+    <summary>Event log (what is sent to Unity)</summary>
+    <pre id="log">No events yet.</pre>
+  </details>
+
+  <p class="privacy">Your camera video is processed in this browser and never uploaded. Voice control is off until you
+    press <b>Voice On</b>; it uses your browser's speech recognition, and in Chrome and Edge that sends the microphone audio to
+    the browser maker's servers to be recognised (this site never records or stores it).</p>
+
+  <!-- Gaze ring: hollow, always on top -->
+  <div id="gaze-ring" hidden></div>
+
+  <!-- Calibration overlay -->
+  <div id="calibration" hidden>
+    <canvas id="cal-canvas"></canvas>
+    <button id="cal-cancel">Cancel (Esc)</button>
+  </div>
+
+  <!-- Door safety confirmation: mouse/touch only; gaze and blink can never confirm -->
+  <div id="door-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="door-title">
+    <div class="modal-box">
+      <h3 id="door-title">Unlock the door?</h3>
+      <p>Extra safety step: use the mouse to choose below.<br>Looking or blinking again will not unlock the door.</p>
+      <div class="modal-buttons">
+        <button id="door-cancel">Cancel</button>
+        <button id="door-confirm" class="danger-btn">Confirm unlock</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

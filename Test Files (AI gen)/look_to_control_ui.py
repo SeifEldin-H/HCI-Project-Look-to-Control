@@ -462,6 +462,192 @@ def ensure_model():
     return MODEL_PATH
 
 
+# ===== VOICE RECOGNITION BACKEND START (no Tk, no UI; offline, nothing is written to disk) =====
+# Needs:  pip install vosk sounddevice
+# The small English model is downloaded automatically on first use (like the face model).
+# Audio is processed in memory only and is never saved. Only the recognised command is kept.
+VOICE_MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+VOICE_MODEL_NAME = "vosk-model-small-en-us-0.15"
+VOICE_MODEL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), VOICE_MODEL_NAME)
+VOICE_SAMPLE_RATE = 16000
+VOICE_BLOCK_SECONDS = 0.1       # audio chunk size handed to the recogniser
+VOICE_DEVICE = os.environ.get("VOICE_DEVICE") or None  # microphone name/index, None = system default
+VOICE_COOLDOWN_SECONDS = 1.0    # ignore the same command repeated within this time
+
+# Spoken words -> stable device ids (same ids as BlinkDetectionApp.DEVICES).
+VOICE_DEVICE_WORDS = {
+    "lights": "lights", "light": "lights", "lamp": "lights",
+    "tv": "tv", "television": "tv",
+    "speaker": "speaker", "music": "speaker",
+    "thermostat": "thermostat", "temperature": "thermostat", "heating": "thermostat",
+    "fan": "fan",
+    "door": "door_lock", "lock": "door_lock",
+}
+# Spoken words -> action. "confirm"/"cancel" act on the currently highlighted device.
+VOICE_ACTION_WORDS = {
+    "select": "select", "choose": "select",
+    "on": "turn_on", "off": "turn_off",
+    "toggle": "toggle", "switch": "toggle",
+    "lock": "lock", "unlock": "unlock",
+    "confirm": "confirm", "yes": "confirm", "okay": "confirm",
+    "cancel": "cancel", "stop": "cancel", "no": "cancel",
+}
+# Limiting the recogniser to these words makes it far more accurate than free dictation.
+VOICE_VOCABULARY = sorted(set(VOICE_DEVICE_WORDS) | set(VOICE_ACTION_WORDS) |
+                          {"turn", "the", "please", "set", "to", "[unk]"})
+
+
+def parse_voice_command(text):
+    """Turn recognised words into (device_id or None, action) or None if nothing usable.
+
+    'turn on the lights' -> ('lights', 'turn_on')   'unlock the door' -> ('door_lock', 'unlock')
+    'confirm'            -> (None, 'confirm')       'fan' -> ('fan', 'select')
+    """
+    words = [w for w in (text or "").lower().split() if w != "[unk]"]
+    if not words:
+        return None
+    device = next((VOICE_DEVICE_WORDS[w] for w in words if w in VOICE_DEVICE_WORDS), None)
+    action = None
+    for w in words:
+        if w in VOICE_ACTION_WORDS:
+            action = VOICE_ACTION_WORDS[w]
+            # "door"/"lock" are device words too: a bare "lock"/"unlock" still means the door.
+            if w in ("lock", "unlock") and device is None:
+                device = "door_lock"
+            if w in ("on", "off"):
+                break  # "turn on ..." / "... off" is decisive
+    if device is None and action is None:
+        return None
+    if action is None:
+        action = "select"
+    if action in ("select", "turn_on", "turn_off", "toggle", "lock", "unlock") and device is None:
+        return None
+    return device, action
+
+
+def ensure_voice_model():
+    if not os.path.isdir(VOICE_MODEL_DIR):
+        import zipfile
+        import tempfile
+        print("Downloading offline voice model (about 40 MB)...", flush=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            zip_path = os.path.join(tmp, "voice_model.zip")
+            urllib.request.urlretrieve(VOICE_MODEL_URL, zip_path)
+            with zipfile.ZipFile(zip_path) as z:
+                z.extractall(os.path.dirname(VOICE_MODEL_DIR))
+    return VOICE_MODEL_DIR
+
+
+class VoiceCommandListener:
+    """Listens to the microphone on a background thread and queues recognised commands.
+
+    The UI thread never blocks: call poll() from the Tk loop to collect finished commands as
+    (device_id or None, action, spoken_text) tuples. It also keeps a human-readable
+    `state`/`detail` explaining why nothing is being heard.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.commands = deque(maxlen=16)
+        self.alive = False
+        self.thread = None
+        self.state = "off"
+        self.detail = "Voice control is off."
+        self.last_text = ""
+        self.last_command = None
+        self.last_command_time = 0.0
+
+    def _set(self, state, detail):
+        with self.lock:
+            changed = (state, detail) != (self.state, self.detail)
+            self.state, self.detail = state, detail
+        if changed:
+            print(f"[Voice] {detail}", flush=True)
+
+    def status(self):
+        with self.lock:
+            return self.state, self.detail
+
+    def start(self):
+        if self.alive:
+            return
+        self.alive = True
+        self._set("loading", "Loading voice model...")
+        self.thread = threading.Thread(target=self._loop, name="VoiceCommandListener", daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self.alive = False
+        if self.thread is not None and self.thread.is_alive() and self.thread is not threading.current_thread():
+            self.thread.join(timeout=2.0)
+        self.thread = None
+        with self.lock:
+            self.commands.clear()
+        self._set("off", "Voice control is off.")
+
+    def poll(self):
+        """All commands recognised since the last call: [(device_id, action, text), ...]."""
+        with self.lock:
+            items = list(self.commands)
+            self.commands.clear()
+        return items
+
+    def _handle_text(self, text):
+        text = (text or "").strip()
+        if not text:
+            return
+        self.last_text = text
+        parsed = parse_voice_command(text)
+        if parsed is None:
+            self._set("listening", f'Heard "{text}" - not a known command.')
+            return
+        now = time.perf_counter()
+        if parsed == self.last_command and now - self.last_command_time < VOICE_COOLDOWN_SECONDS:
+            return
+        self.last_command, self.last_command_time = parsed, now
+        with self.lock:
+            self.commands.append((parsed[0], parsed[1], text))
+        self._set("listening", f'Heard "{text}".')
+
+    def _loop(self):
+        try:
+            import queue
+            import sounddevice as sd
+            from vosk import Model, KaldiRecognizer, SetLogLevel
+        except ImportError as exc:
+            self._set("error", f"Voice packages missing ({exc.name}). Run: pip install vosk sounddevice")
+            self.alive = False
+            return
+        try:
+            SetLogLevel(-1)
+            model = Model(ensure_voice_model())
+            recognizer = KaldiRecognizer(model, VOICE_SAMPLE_RATE, json.dumps(VOICE_VOCABULARY))
+            audio_q = queue.Queue(maxsize=50)
+
+            def on_audio(indata, frames, time_info, status):
+                try:
+                    audio_q.put_nowait(bytes(indata))  # copied in memory, never saved
+                except queue.Full:
+                    pass  # drop audio rather than lag behind
+
+            with sd.RawInputStream(samplerate=VOICE_SAMPLE_RATE, dtype="int16", channels=1,
+                                   blocksize=int(VOICE_SAMPLE_RATE * VOICE_BLOCK_SECONDS),
+                                   device=VOICE_DEVICE, callback=on_audio):
+                self._set("listening", "Listening for voice commands...")
+                while self.alive:
+                    try:
+                        data = audio_q.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
+                    if recognizer.AcceptWaveform(data):
+                        self._handle_text(json.loads(recognizer.Result()).get("text", ""))
+        except Exception as exc:  # never let this thread die silently
+            self._set("error", f"{type(exc).__name__}: {exc}")
+        finally:
+            self.alive = False
+# ===== VOICE RECOGNITION BACKEND END =====
+
+
 class BlinkDetectionApp:
     # Stable device identifiers to be mapped to Unity GameObjects by the team.
     DEVICES = (
@@ -560,6 +746,9 @@ class BlinkDetectionApp:
         self.flash_timer = None
         self.unity_port = int(os.environ.get("UNITY_UDP_PORT", "0") or "0")
         self.events_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "unity_events.jsonl")
+        self.voice = VoiceCommandListener()   # voice control starts OFF until the user opts in
+        self.voice_on = False
+        self._voice_detail = ""
 
         header = tk.Frame(root, bg=self.BG)
         header.pack(fill="x", padx=24, pady=(16, 8))
@@ -633,6 +822,9 @@ class BlinkDetectionApp:
         self.calibrate_button.pack(side="left", padx=5)
         tk.Button(controls, text="Mouse Mode", font=("Arial", 11),
                   command=self.enable_mouse_mode).pack(side="left", padx=5)
+        self.voice_button = tk.Button(controls, text="Voice On", font=("Arial", 11),
+                                      command=self.toggle_voice)
+        self.voice_button.pack(side="left", padx=5)
         tk.Label(controls, text="Gaze selects · deliberate blink confirms · door requires extra click",
                  bg=self.BG, fg="#52657a", font=("Arial", 10)).pack(side="right")
         self.refresh_cards()
@@ -647,6 +839,7 @@ class BlinkDetectionApp:
 
         self.root.bind("<Button-1>", self.learn_from_click, add="+")
         self.render_marker()  # 60 Hz marker drawing, independent of the camera/inference rate
+        self.poll_voice()     # collects spoken commands (does nothing while voice is off)
 
     CAPTION_2D = "Room layout: click a device to select it. This is a 2D reference for Unity."
     CAPTION_LIVE = "Live view from Unity. Use the device buttons (or gaze + blink) to control it."
@@ -873,6 +1066,82 @@ class BlinkDetectionApp:
                     sock.sendto(json.dumps(event).encode("utf-8"), ("127.0.0.1", self.unity_port))
             except OSError as exc:
                 self.set_status(f"Unity UDP send failed: {exc}")
+
+    def toggle_voice(self):
+        if self.voice_on:
+            self.voice.stop()
+            self.voice_on = False
+            self.voice_button.configure(text="Voice On")
+            self.set_status("Voice control off.")
+        else:
+            self.voice.start()
+            self.voice_on = True
+            self._voice_detail = ""
+            self.voice_button.configure(text="Voice Off")
+            self.set_status("Voice control starting... say e.g. 'turn on the lights', then 'confirm'.")
+
+    def poll_voice(self):
+        """Runs ~10x/s on the Tk thread: shows voice status and carries out finished commands."""
+        try:
+            if self.voice_on:
+                state, detail = self.voice.status()
+                if state == "error":
+                    self.voice.stop()
+                    self.voice_on = False
+                    self.voice_button.configure(text="Voice On")
+                    self.set_status(f"Voice error: {detail}")
+                    messagebox.showwarning("Voice control unavailable", detail)
+                else:
+                    for device_id, action, text in self.voice.poll():
+                        self.handle_voice_command(device_id, action, text)
+                    if detail != self._voice_detail:
+                        self._voice_detail = detail
+                        self.set_status(f"Voice: {detail}")
+        except Exception:
+            import traceback
+            traceback.print_exc()
+        self.root.after(100, self.poll_voice)
+
+    def handle_voice_command(self, device_id, action, text):
+        """Same steps as the mouse: say a device to select it, then act or say 'confirm'."""
+        if self.door_dialog is not None:
+            return  # the door safety dialog is mouse-only, voice can never unlock the door
+        if action == "cancel":
+            self.selected_index = None
+            self.feedback.set("Selection cancelled")
+            self.refresh_cards()
+            return
+        if action == "confirm":
+            if self.selected_index is None:
+                self.feedback.set("Nothing to confirm\nSay a device name first, e.g. 'lights'.")
+            else:
+                self.confirm_selected("voice")
+            return
+        index = next((i for i, (did, _) in enumerate(self.DEVICES) if did == device_id), None)
+        if index is None:
+            return
+        self.select_option(index, source="voice")
+        if action == "select":
+            return
+        name = self.DEVICES[index][1]
+        state = self.device_states[device_id]
+        if device_id == "door_lock":
+            wanted = {"lock": True, "unlock": False}.get(action)
+            if wanted is None:
+                return
+            already = (state == wanted)
+        elif device_id == "thermostat":
+            wanted = {"turn_on": 22, "turn_off": 20}.get(action)
+            already = wanted is not None and state == wanted
+        else:
+            wanted = {"turn_on": True, "turn_off": False}.get(action)
+            already = wanted is not None and bool(state) == wanted
+            if action in ("lock", "unlock"):
+                return
+        if already:
+            self.feedback.set(f"{name} is already {self.state_text(device_id)}")
+            return
+        self.confirm_selected("voice")  # the door still opens its mouse-only safety dialog
 
     def toggle_tracking(self):
         if self.running:
@@ -1546,6 +1815,7 @@ class BlinkDetectionApp:
     def close(self):
         if self.unity_client is not None:
             self.unity_client.stop()
+        self.voice.stop()
         self.close_resources()
         self.root.destroy()
 
