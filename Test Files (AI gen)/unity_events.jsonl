@@ -46,3 +46,7 @@
 {"event": "device_action", "device_id": "thermostat", "action": "set_temperature", "state": "22°C", "source": "blink", "timestamp_utc": "2026-12-06T21:17:44.605984+00:00"}
 {"event": "device_action", "device_id": "speaker", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-06T21:18:22.169431+00:00"}
 {"event": "device_action", "device_id": "fan", "action": "turn_on", "state": "On", "source": "blink", "timestamp_utc": "2026-12-06T21:18:59.785578+00:00"}
+{"event": "device_action", "device_id": "lights", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-12-09T21:28:39.887147+00:00"}
+{"event": "device_action", "device_id": "lights", "action": "turn_off", "state": "Off", "source": "mouse", "timestamp_utc": "2026-12-09T21:28:42.066363+00:00"}
+{"event": "device_action", "device_id": "tv", "action": "turn_on", "state": "On", "source": "mouse", "timestamp_utc": "2026-12-09T21:28:45.558370+00:00"}
+{"event": "device_action", "device_id": "tv", "action": "turn_off", "state": "Off", "source": "mouse", "timestamp_utc": "2026-12-09T21:28:49.028331+00:00"}

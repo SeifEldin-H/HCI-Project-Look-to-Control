@@ -469,7 +469,7 @@ const voice = new VoiceListener({
   onCommand: (device, action, text) => home.handleVoice(device, action, text),
   onStatus: (state, detail) => {
     voiceOn = state === "starting" || state === "listening";
-    el.voiceBtn.textContent = voiceOn ? "Voice Off" : "Voice On";
+    el.voiceBtn.textContent = voiceOn ? "Voice On" : "Voice Off";
     el.voiceStatus.textContent = detail;
   },
 });
