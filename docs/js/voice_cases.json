@@ -1,0 +1,375 @@
+{
+ "source": "parse_voice_command from look_to_control_ui.py",
+ "vocabulary": [
+  "[unk]",
+  "cancel",
+  "choose",
+  "confirm",
+  "door",
+  "fan",
+  "heating",
+  "lamp",
+  "light",
+  "lights",
+  "lock",
+  "music",
+  "no",
+  "off",
+  "okay",
+  "on",
+  "please",
+  "select",
+  "set",
+  "speaker",
+  "stop",
+  "switch",
+  "television",
+  "temperature",
+  "the",
+  "thermostat",
+  "to",
+  "toggle",
+  "turn",
+  "tv",
+  "unlock",
+  "yes"
+ ],
+ "cases": [
+  {
+   "text": "turn on the lights",
+   "expected": {
+    "device": "lights",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "lights on",
+   "expected": {
+    "device": "lights",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "lights off please",
+   "expected": {
+    "device": "lights",
+    "action": "turn_off"
+   }
+  },
+  {
+   "text": "please turn the lights on",
+   "expected": {
+    "device": "lights",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "switch the fan",
+   "expected": {
+    "device": "fan",
+    "action": "toggle"
+   }
+  },
+  {
+   "text": "toggle tv",
+   "expected": {
+    "device": "tv",
+    "action": "toggle"
+   }
+  },
+  {
+   "text": "tv",
+   "expected": {
+    "device": "tv",
+    "action": "select"
+   }
+  },
+  {
+   "text": "television off",
+   "expected": {
+    "device": "tv",
+    "action": "turn_off"
+   }
+  },
+  {
+   "text": "unlock the door",
+   "expected": {
+    "device": "door_lock",
+    "action": "unlock"
+   }
+  },
+  {
+   "text": "lock",
+   "expected": {
+    "device": "door_lock",
+    "action": "lock"
+   }
+  },
+  {
+   "text": "unlock",
+   "expected": {
+    "device": "door_lock",
+    "action": "unlock"
+   }
+  },
+  {
+   "text": "door",
+   "expected": {
+    "device": "door_lock",
+    "action": "select"
+   }
+  },
+  {
+   "text": "lock the door",
+   "expected": {
+    "device": "door_lock",
+    "action": "lock"
+   }
+  },
+  {
+   "text": "confirm",
+   "expected": {
+    "device": null,
+    "action": "confirm"
+   }
+  },
+  {
+   "text": "yes",
+   "expected": {
+    "device": null,
+    "action": "confirm"
+   }
+  },
+  {
+   "text": "okay",
+   "expected": {
+    "device": null,
+    "action": "confirm"
+   }
+  },
+  {
+   "text": "cancel",
+   "expected": {
+    "device": null,
+    "action": "cancel"
+   }
+  },
+  {
+   "text": "stop",
+   "expected": {
+    "device": null,
+    "action": "cancel"
+   }
+  },
+  {
+   "text": "no",
+   "expected": {
+    "device": null,
+    "action": "cancel"
+   }
+  },
+  {
+   "text": "set the thermostat to on",
+   "expected": {
+    "device": "thermostat",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "temperature on",
+   "expected": {
+    "device": "thermostat",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "music off",
+   "expected": {
+    "device": "speaker",
+    "action": "turn_off"
+   }
+  },
+  {
+   "text": "speaker",
+   "expected": {
+    "device": "speaker",
+    "action": "select"
+   }
+  },
+  {
+   "text": "lamp on",
+   "expected": {
+    "device": "lights",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "turn off the heating",
+   "expected": {
+    "device": "thermostat",
+    "action": "turn_off"
+   }
+  },
+  {
+   "text": "",
+   "expected": null
+  },
+  {
+   "text": "[unk]",
+   "expected": null
+  },
+  {
+   "text": "hello world",
+   "expected": null
+  },
+  {
+   "text": "on",
+   "expected": null
+  },
+  {
+   "text": "off",
+   "expected": null
+  },
+  {
+   "text": "turn on",
+   "expected": null
+  },
+  {
+   "text": "turn off",
+   "expected": null
+  },
+  {
+   "text": "confirm the lights",
+   "expected": {
+    "device": "lights",
+    "action": "confirm"
+   }
+  },
+  {
+   "text": "select the fan",
+   "expected": {
+    "device": "fan",
+    "action": "select"
+   }
+  },
+  {
+   "text": "choose tv",
+   "expected": {
+    "device": "tv",
+    "action": "select"
+   }
+  },
+  {
+   "text": "fan lock",
+   "expected": {
+    "device": "fan",
+    "action": "lock"
+   }
+  },
+  {
+   "text": "[unk] lights [unk] on",
+   "expected": {
+    "device": "lights",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "light",
+   "expected": {
+    "device": "lights",
+    "action": "select"
+   }
+  },
+  {
+   "text": "heating",
+   "expected": {
+    "device": "thermostat",
+    "action": "select"
+   }
+  },
+  {
+   "text": "switch speaker off",
+   "expected": {
+    "device": "speaker",
+    "action": "turn_off"
+   }
+  },
+  {
+   "text": "tv on tv off",
+   "expected": {
+    "device": "tv",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "turn the lights off",
+   "expected": {
+    "device": "lights",
+    "action": "turn_off"
+   }
+  },
+  {
+   "text": "unlock lights",
+   "expected": {
+    "device": "lights",
+    "action": "unlock"
+   }
+  },
+  {
+   "text": "thermostat off",
+   "expected": {
+    "device": "thermostat",
+    "action": "turn_off"
+   }
+  },
+  {
+   "text": "Lights ON",
+   "expected": {
+    "device": "lights",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "  fan   on  ",
+   "expected": {
+    "device": "fan",
+    "action": "turn_on"
+   }
+  },
+  {
+   "text": "stop the music",
+   "expected": {
+    "device": "speaker",
+    "action": "cancel"
+   }
+  },
+  {
+   "text": "no thanks",
+   "expected": {
+    "device": null,
+    "action": "cancel"
+   }
+  },
+  {
+   "text": "yes please",
+   "expected": {
+    "device": null,
+    "action": "confirm"
+   }
+  },
+  {
+   "text": "door unlock",
+   "expected": {
+    "device": "door_lock",
+    "action": "unlock"
+   }
+  },
+  {
+   "text": "lock door please",
+   "expected": {
+    "device": "door_lock",
+    "action": "lock"
+   }
+  }
+ ]
+}
