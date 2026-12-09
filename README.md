@@ -2,6 +2,8 @@
 # Look to Control
 ### One Gaze for Every Device in the Room
 
+## 0. Website Link
+    https://seifeldin-h.github.io/HCI-Project-Look-to-Control/
 ## 1. Project Overview
 
 Look to Control is a Human-Computer Interaction (HCI) project exploring an alternative way of controlling smart-home devices through gaze-based interaction.
