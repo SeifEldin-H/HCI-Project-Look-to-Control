@@ -1,0 +1,6 @@
+task_id,expected_device,expected_action,description
+T01,light,power_on,Turn on the living-room light
+T02,speaker,volume_up,Increase the speaker volume
+T03,tv,power_on,Turn on the television
+T04,thermostat,set_20,Set the thermostat to 20 degrees
+T05,door_lock,unlock,Unlock the simulated door lock
