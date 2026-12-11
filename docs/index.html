@@ -7,6 +7,42 @@
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+  <div id="load-error" role="alert" hidden></div>
+  <script>
+    // If the app script fails to start, say why instead of showing a half-empty page.
+    (function () {
+      var banner = document.getElementById("load-error");
+      var FILES = ["js/app.js", "js/config.js", "js/gaze-core.js", "js/tracker.js", "js/controller.js", "js/unity-bridge.js"];
+      function show(title, detail) {
+        banner.innerHTML = "<b></b><span></span>";
+        banner.firstChild.textContent = title; banner.lastChild.textContent = " " + detail; banner.hidden = false;
+      }
+      window.__ltcBooted = false;
+      if (location.protocol === "file:") {
+        show("This page was opened as a local file, so the browser blocks its scripts.",
+             "Run it through a web server instead (in the project folder: npm run serve, then open http://localhost:8000), or use the GitHub Pages address.");
+        return;
+      }
+      var diagnosed = false;
+      function diagnose(reason) {
+        if (diagnosed || window.__ltcBooted) return; diagnosed = true;
+        Promise.all(FILES.map(function (f) {
+          return fetch(f, { method: "HEAD", cache: "no-store" })
+            .then(function (r) { return r.ok ? null : f + " (" + r.status + ")"; })
+            .catch(function () { return f + " (unreachable)"; });
+        })).then(function (bad) {
+          bad = bad.filter(Boolean);
+          if (bad.length) show("The app could not start because these files are missing or blocked: " + bad.join(", ") + ".",
+                               "Upload everything in the docs/js folder to GitHub (and check the file names, which are case-sensitive), then reload with Ctrl+Shift+R.");
+          else show("The app could not start" + (reason ? ": " + reason : "."), "Open the browser console (F12) for details.");
+        });
+      }
+      window.addEventListener("error", function (e) { if (!window.__ltcBooted) diagnose(e && e.message); });
+      window.addEventListener("unhandledrejection", function (e) { if (!window.__ltcBooted) diagnose(e && e.reason && e.reason.message); });
+      window.ltcLoadFailed = function () { diagnose(); };
+      setTimeout(function () { if (!window.__ltcBooted) diagnose(); }, 6000);
+    })();
+  </script>
   <header class="top">
     <h1>Look to Control</h1>
     <span id="tracking-label">Camera Off &nbsp;|&nbsp; Mouse Mode</span>
@@ -17,7 +53,10 @@
       <h2>Smart-home devices</h2>
       <div id="device-grid" class="device-grid"></div>
       <div id="feedback" class="feedback" aria-live="polite"></div>
-      <button id="confirm-btn" class="confirm" disabled>Confirm selected action</button>
+      <div class="action-row">
+        <button id="confirm-btn" class="confirm" disabled>Confirm selected action</button>
+        <button id="undo-btn" class="undo" disabled title="Nothing to undo yet">&#8630; Undo</button>
+      </div>
     </section>
 
     <section class="right">
@@ -55,13 +94,10 @@
       </div>
       <p id="stage-caption" class="caption">Room layout: click a device to select it.</p>
 
-      <div class="preview-row">
-        <div class="camera-holder">
-          <video id="preview" playsinline muted></video>
-          <span id="camera-off">Camera preview off</span>
-        </div>
-        <p id="status" class="status">Camera is off. Mouse mode is ready.</p>
-      </div>
+      <p id="status" class="status">Camera is off. Mouse mode is ready.</p>
+      <!-- Not shown: the camera feed is only analysed, never displayed. The element must stay in the
+           page (and must not be display:none) or browsers may stop decoding its frames. -->
+      <video id="preview" class="camera-hidden" playsinline muted aria-hidden="true"></video>
     </section>
   </main>
 
@@ -69,7 +105,7 @@
     <button id="tracking-btn">Start Eye Tracking</button>
     <button id="calibrate-btn" disabled>Calibrate gaze</button>
     <button id="mouse-btn">Mouse Mode</button>
-    <button id="voice-btn">Voice Off</button>
+    <button id="voice-btn">Voice On</button>
     <span id="voice-status" class="hint voice-status" aria-live="polite">Voice control is off.</span>
     <span class="hint">Gaze highlights · blink 0.3 s on Confirm (or ½–1 s on a device) clicks · say "turn on the lights", then "confirm" · the door always needs a mouse click</span>
   </footer>
@@ -104,6 +140,6 @@
     </div>
   </div>
 
-  <script type="module" src="js/app.js"></script>
+  <script type="module" src="js/app.js" onerror="ltcLoadFailed()"></script>
 </body>
 </html>

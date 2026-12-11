@@ -2,8 +2,12 @@
 // highlighting and blink-click. Pure logic (time is passed in), so it is testable without a camera.
 import { OneEuroFilter, median, percentile, clamp } from "./gaze-core.js";
 
-/** The hit value for "the Confirm button" (device buttons are hit as their index 0..5). */
+/** Hit values for the two action buttons (device buttons are hit as their index 0..5). */
 export const CONFIRM = "confirm";
+export const UNDO = "undo";
+// Both act on a short blink, the moment the hold time is reached, because they only do something
+// when the gaze is steadily on them and (for Confirm) a device is highlighted.
+const FAST_TARGETS = new Set([CONFIRM, UNDO]);
 
 export const EYE = {
   openMax: 0.40,        // blink score above this: eyelids are moving, freeze the marker
@@ -135,12 +139,12 @@ export class DwellSelector {
   reset() { this.candidate = null; }
   /** After a click, stay quiet on that button until the user looks away. */
   markClicked(hit) { this.clickedHit = hit; }
-  /** Returns the device index to highlight, or null. The Confirm button is never "selected". */
+  /** Returns the device index to highlight, or null. The Confirm and Undo buttons are never "selected". */
   update(hit, now, selectedIndex) {
     if (hit !== null && hit === this.clickedHit) { this.candidate = null; return null; }
     this.clickedHit = null;
     if (hit !== this.candidate) { this.candidate = hit; this.since = now; return null; }
-    if (hit !== null && hit !== CONFIRM && now - this.since > this.dwell && hit !== selectedIndex) return hit;
+    if (hit !== null && !FAST_TARGETS.has(hit) && now - this.since > this.dwell && hit !== selectedIndex) return hit;
     return null;
   }
 }
@@ -148,7 +152,7 @@ export class DwellSelector {
 /**
  * Blink detection. Returns events from process():
  *   {type:"click", target, durationMs}   a deliberate blink (0.5-1.2 s) ended; target = button looked at
- *   {type:"early", target:CONFIRM, ...}  the Confirm hold time (0.3 s) was reached with the eyes still shut
+ *   {type:"early", target, ...}          the Confirm/Undo hold time (0.3 s) was reached with the eyes still shut
  *   {type:"short"|"long"|"cooldown"}     a blink that did NOT count (so the UI can say why)
  */
 export class BlinkClicker {
@@ -193,11 +197,11 @@ export class BlinkClicker {
       if (this.closedSince === null) {
         this.closedSince = nowMs; this.fired = false;
         this.blinkTarget = this.pickTarget(nowMs / 1000); // what was looked at BEFORE the eyes closed
-      } else if (!this.fired && this.blinkTarget === CONFIRM && canFire
+      } else if (!this.fired && FAST_TARGETS.has(this.blinkTarget) && canFire
                  && nowMs - this.closedSince >= CLICK.confirmMs && nowMs - this.lastBlinkMs > CLICK.cooldownMs) {
-        // Fast path for the Confirm button: act at the hold time, instead of waiting for the eyes to reopen.
+        // Fast path for Confirm/Undo: act at the hold time, instead of waiting for the eyes to reopen.
         this.fired = true; this.lastBlinkMs = nowMs;
-        return { type: "early", target: CONFIRM, durationMs: nowMs - this.closedSince };
+        return { type: "early", target: this.blinkTarget, durationMs: nowMs - this.closedSince };
       }
       return null;
     }

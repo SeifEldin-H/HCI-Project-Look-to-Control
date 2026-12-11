@@ -2,8 +2,7 @@
 // and the Unity WebGL scene together. All video processing stays in the browser.
 import { MEDIAPIPE, UNITY } from "./config.js";
 import { TARGETS, CAL, extractGazeFeatures } from "./gaze-core.js";
-import { GazeTracker, DwellSelector, BlinkClicker, CONFIRM, CLICK } from "./tracker.js";
-import { VoiceListener } from "./voice.js";
+import { GazeTracker, DwellSelector, BlinkClicker, CONFIRM, UNDO, CLICK } from "./tracker.js";
 import { SmartHome, DEVICES, CalibrationSession, qualityText } from "./controller.js";
 import { UnityBridge, toUnityCommand } from "./unity-bridge.js";
 
@@ -12,7 +11,7 @@ const el = {
   grid: $("device-grid"), feedback: $("feedback"), confirm: $("confirm-btn"),
   stage: $("stage"), caption: $("stage-caption"), unityCanvas: $("unity-canvas"),
   loading: $("unity-loading"), barFill: $("unity-bar-fill"), loadMsg: $("unity-msg"),
-  video: $("preview"), cameraHolder: document.querySelector(".camera-holder"),
+  video: $("preview"), undo: $("undo-btn"),
   status: $("status"), label: $("tracking-label"),
   trackBtn: $("tracking-btn"), calBtn: $("calibrate-btn"), mouseBtn: $("mouse-btn"),
   ring: $("gaze-ring"), cal: $("calibration"), calCanvas: $("cal-canvas"), calCancel: $("cal-cancel"),
@@ -20,7 +19,7 @@ const el = {
   log: $("log"), voiceBtn: $("voice-btn"), voiceStatus: $("voice-status"),
 };
 const RING = 52;
-const CONFIRM_MARGIN = 30;           // px: the Confirm button's gaze target is bigger than the button
+const ACTION_MARGIN = 30;            // px: Confirm's and Undo's gaze targets are bigger than the buttons
 const MARKER_SMOOTHING_S = 0.012;    // the ring is redrawn every frame and eased toward the newest estimate
 const CAPTION_PLAN = "Room layout: click a device to select it. This is a 2D reference for the 3D scene.";
 const CAPTION_UNITY = "Live 3D scene. Use the device buttons (or gaze + blink) to control it.";
@@ -50,8 +49,9 @@ const home = new SmartHome({ onEvent: handleEvent, onChange: render });
 function handleEvent(evt) {
   const cmd = toUnityCommand(evt);
   const sent = cmd && unity ? unity.send(cmd) : false;
-  const line = `${evt.timestamp_utc.slice(11, 19)}  ${evt.device_id}/${evt.action} (${evt.source})` +
-               (cmd ? (sent ? "  -> Unity" : "  (Unity not ready)") : "  (no Unity object)");
+  const where = !cmd ? "  (no Unity object for this device)" : !unity ? "  (no Unity build on this site)"
+    : sent ? "  -> Unity" : "  (Unity still loading)";
+  const line = `${evt.timestamp_utc.slice(11, 19)}  ${evt.device_id}/${evt.action} (${evt.source})${where}`;
   const lines = el.log.textContent === "No events yet." ? [] : el.log.textContent.split("\n");
   lines.push(line);
   el.log.textContent = lines.slice(-30).join("\n");
@@ -90,6 +90,8 @@ function render() {
     n.classList.toggle("danger", chosen && chosenId === "door_lock");
   });
   el.confirm.disabled = home.selectedIndex === null;
+  el.undo.disabled = !home.canUndo;
+  el.undo.title = home.undoLabel || "Nothing to undo yet";
   el.feedback.textContent = home.feedback;
 
   const pending = home.doorPending;
@@ -105,6 +107,7 @@ function render() {
 }
 
 el.confirm.addEventListener("click", () => home.confirm("mouse"));
+el.undo.addEventListener("click", () => home.undo());
 el.doorCancel.addEventListener("click", () => home.cancelDoor());
 el.doorConfirm.addEventListener("click", () => home.confirmDoor()); // only a real click/tap can do this
 window.addEventListener("keydown", (e) => {
@@ -117,14 +120,18 @@ window.addEventListener("keydown", (e) => {
 let targetRects = [], targetsStamp = 0;
 function refreshTargets() {
   targetRects = [];
-  const add = (n, hit, margin = 0) => {
+  const add = (n, hit, m = { l: 0, t: 0, r: 0, b: 0 }) => {
     const r = n.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) return; // hidden (e.g. the plan while Unity is showing)
-    targetRects.push({ i: hit, l: r.left - margin, t: r.top - margin, r: r.right + margin, b: r.bottom + margin });
+    targetRects.push({ i: hit, l: r.left - m.l, t: r.top - m.t, r: r.right + m.r, b: r.bottom + m.b });
   };
   const idx = (n) => DEVICES.findIndex(([d]) => d === n.dataset.device);
   document.querySelectorAll("#device-grid [data-device]").forEach((n) => add(n, idx(n)));
-  add(el.confirm, CONFIRM, CONFIRM_MARGIN);   // webcam gaze is coarse: give Confirm a generous target
+  // Webcam gaze is coarse, so Confirm and Undo get generous targets. They sit side by side, so
+  // their facing edges are not enlarged (otherwise one would swallow the other).
+  const M = ACTION_MARGIN;
+  add(el.confirm, CONFIRM, { l: M, t: M, r: 0, b: M });
+  add(el.undo, UNDO, { l: 0, t: M, r: M, b: M });
   document.querySelectorAll("#room-plan [data-device]").forEach((n) => add(n, idx(n)));
   targetsStamp = performance.now();
 }
@@ -171,6 +178,12 @@ function setConfirmHover(on) {
   on = on && home.selectedIndex !== null;
   if (on !== confirmHover) { confirmHover = on; el.confirm.classList.toggle("gaze-hover", on); }
 }
+/** Same for Undo (lit only when there is something to undo). */
+let undoHover = false;
+function setUndoHover(on) {
+  on = on && home.canUndo;
+  if (on !== undoHover) { undoHover = on; el.undo.classList.toggle("gaze-hover", on); }
+}
 
 function noteBlink(text, nowMs) {
   blinkNote = text; blinkNoteUntil = nowMs + 4000;
@@ -209,7 +222,6 @@ async function startTracking() {
     });
     el.video.srcObject = stream;
     await el.video.play();
-    el.cameraHolder.classList.add("live");
     running = true; mode = "gaze"; lastVideoTime = -1;
     el.label.textContent = "Camera On  |  Gaze Mode";
     el.trackBtn.textContent = "Pause Tracking / Camera Off";
@@ -230,8 +242,7 @@ function stopTracking() {
   if (calibration) cancelCalibration();
   stream?.getTracks().forEach((t) => t.stop());
   stream = null; el.video.srcObject = null;
-  el.cameraHolder.classList.remove("live");
-  markerTarget = null; hideRing(); setConfirmHover(false);
+  markerTarget = null; hideRing(); setConfirmHover(false); setUndoHover(false);
   tracker.resetFilters(); dwell.reset(); clicker.reset();
   el.label.textContent = "Camera Off  |  Mouse Mode";
   el.trackBtn.textContent = "Start Eye Tracking";
@@ -317,19 +328,19 @@ function interact(gaze, faceOk, bl, br, nowMs, now) {
     if (clicker.faceLost()) {
       noteBlink("the face was lost while your eyes were closed, so the blink was not counted (more light on your face usually helps)", nowMs);
     }
-    setConfirmHover(false);
+    setConfirmHover(false); setUndoHover(false);
     return;
   }
   if (gaze && !home.doorPending) {
     if (!clicker.isClosed) { // while the eyes are closed the gaze estimate is unreliable
       const hit = findHit(gaze[0] * innerWidth, gaze[1] * innerHeight);
       clicker.recordHit(hit, now);
-      setConfirmHover(hit === CONFIRM);
+      setConfirmHover(hit === CONFIRM); setUndoHover(hit === UNDO);
       const pick = dwell.update(hit, now, home.selectedIndex);
       if (pick !== null) home.select(pick, "gaze");
     }
   } else {
-    dwell.reset(); setConfirmHover(false);
+    dwell.reset(); setConfirmHover(false); setUndoHover(false);
   }
 
   const ev = clicker.process(bl, br, nowMs, !home.doorPending);
@@ -343,13 +354,14 @@ function onBlinkEvent(ev, nowMs) {
     case "short": return noteBlink(`${secs} s is too short - hold the blink for ${range}`, nowMs);
     case "long": return noteBlink(`${secs} s is too long - keep it under ${CLICK.maxMs / 1000} s`, nowMs);
     case "cooldown": return noteBlink(`${secs} s ignored: too soon after the previous click`, nowMs);
-    case "early": return pressConfirm(secs, nowMs);
+    case "early": return ev.target === UNDO ? pressUndo(secs, nowMs) : pressConfirm(secs, nowMs);
     case "click": {
       if (home.doorPending) return;
       // The button you were steadily looking at; if the gaze wasn't clearly on any button, fall
       // back to the device that is already highlighted.
       const index = ev.target ?? home.selectedIndex;
       if (index === CONFIRM) return pressConfirm(secs, nowMs);
+      if (index === UNDO) return pressUndo(secs, nowMs);
       if (index !== null) {
         noteBlink(`${secs} s -> clicked ${DEVICES[index][1]}`, nowMs);
         home.click(index, "blink"); dwell.markClicked(index);
@@ -358,6 +370,12 @@ function onBlinkEvent(ev, nowMs) {
       }
     }
   }
+}
+
+function pressUndo(secs, nowMs) {
+  noteBlink(home.canUndo ? `${secs} s -> pressed Undo` : `${secs} s -> Undo, but there is nothing to undo`, nowMs);
+  home.undo();
+  dwell.markClicked(UNDO); // stay quiet on the button until the user looks away
 }
 
 function pressConfirm(secs, nowMs) {
@@ -465,29 +483,43 @@ function startUnity() {
 }
 
 // ------------------------------------------------------------------ voice control
-const voice = new VoiceListener({
-  onCommand: (device, action, text) => home.handleVoice(device, action, text),
-  onStatus: (state, detail) => {
-    voiceOn = state === "starting" || state === "listening";
-    el.voiceBtn.textContent = voiceOn ? "Voice On" : "Voice Off";
-    el.voiceStatus.textContent = detail;
-  },
-});
-if (!VoiceListener.supported) {
-  el.voiceBtn.disabled = true;
-  el.voiceStatus.textContent = "Voice control needs Chrome, Edge or Safari.";
+// Loaded separately: if js/voice.js is missing or the browser has no speech recognition, only the
+// voice button is affected, never the gaze, blink or mouse controls.
+let voice = null;
+async function setupVoice() {
+  try {
+    const { VoiceListener } = await import("./voice.js");
+    voice = new VoiceListener({
+      onCommand: (device, action, text) => home.handleVoice(device, action, text),
+      onStatus: (state, detail) => {
+        voiceOn = state === "starting" || state === "listening";
+        el.voiceBtn.textContent = voiceOn ? "Voice Off" : "Voice On";
+        el.voiceStatus.textContent = detail;
+      },
+    });
+    if (!VoiceListener.supported) {
+      el.voiceBtn.disabled = true;
+      el.voiceStatus.textContent = "Voice control needs Chrome, Edge or Safari.";
+    }
+  } catch (err) {
+    console.warn("Voice control unavailable:", err);
+    el.voiceBtn.disabled = true;
+    el.voiceStatus.textContent = "Voice control could not load (is js/voice.js uploaded?). Everything else works.";
+  }
 }
-el.voiceBtn.addEventListener("click", () => (voiceOn ? voice.stop() : voice.start()));
+el.voiceBtn.addEventListener("click", () => { if (voice) (voiceOn ? voice.stop() : voice.start()); });
 
 // ------------------------------------------------------------------ boot
 render();
 startUnity();
+setupVoice();
 requestAnimationFrame(renderMarker);
+window.__ltcBooted = true; // the page's load-error banner stays hidden
 window.addEventListener("beforeunload", () => stream?.getTracks().forEach((t) => t.stop()));
 
 // Handy for debugging in the browser console (and used by the automated smoke test).
 window.__lookToControl = {
-  home, tracker, handleResult, voice, renderMarker,
+  home, tracker, handleResult, renderMarker, get voice() { return voice; },
   get markerDisp() { return markerDisp; }, get markerTarget() { return markerTarget; },
   get blinkNote() { return blinkNote; },
   startCalibration, // needs the camera running; see _forceGazeMode for tests

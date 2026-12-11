@@ -18,17 +18,20 @@ export class SmartHome {
     this.flashDevice = null;
     this.flashTimer = null;
     this.doorPending = null; // "lock" | "unlock" while the safety dialog is open
+    this.history = [];       // completed actions, newest last: [{ id, before, after }]
+    this.undoingDoor = false; // the safety dialog is open because the user pressed Undo
     this.feedback = "No device selected\nChoose a device, then confirm the action.";
   }
 
   nameOf(i) { return DEVICES[i][1]; }
 
-  stateText(id) {
-    const v = this.states[id];
+  valueText(id, v) {
     if (id === "door_lock") return v ? "Locked" : "Unlocked";
     if (id === "thermostat") return `${v}°C`;
     return v ? "On" : "Off";
   }
+
+  stateText(id) { return this.valueText(id, this.states[id]); }
 
   nextActionLabel(id) {
     if (id === "door_lock") return this.states[id] ? "Unlock" : "Lock";
@@ -53,8 +56,10 @@ export class SmartHome {
     const [id, name] = DEVICES[this.selectedIndex];
     if (id === "door_lock") { this.requestDoorConfirmation(); return; }
     let action;
+    const before = this.states[id];
     if (id === "thermostat") { this.states[id] = this.states[id] === 20 ? 22 : 20; action = "set_temperature"; }
     else { this.states[id] = !this.states[id]; action = this.states[id] ? "turn_on" : "turn_off"; }
+    this.record(id, before, this.states[id]);
     this.emit(id, action, source);
     this.complete(id, `${name}: ${this.stateText(id)}\nAction completed successfully`);
   }
@@ -127,19 +132,75 @@ export class SmartHome {
 
   cancelDoor() {
     if (!this.doorPending) return;
-    this.doorPending = null;
+    const wasUndo = this.undoingDoor;
+    this.doorPending = null; this.undoingDoor = false;
     this.selectedIndex = null;
-    this.feedback = this.states.door_lock ? "Unlock cancelled - Door remains locked" : "Lock cancelled - Door remains unlocked";
+    const what = wasUndo ? "Undo" : this.states.door_lock ? "Unlock" : "Lock";
+    this.feedback = `${what} cancelled - Door remains ${this.states.door_lock ? "locked" : "unlocked"}`;
     this.onChange();
   }
 
   confirmDoor() {
     const action = this.doorPending;
     if (!action) return;
-    this.doorPending = null;
+    const wasUndo = this.undoingDoor, before = this.states.door_lock;
+    this.doorPending = null; this.undoingDoor = false;
     this.states.door_lock = action === "lock";
     this.emit("door_lock", action, "mouse_safety_confirmation");
-    this.complete("door_lock", `Door Lock: ${this.stateText("door_lock")}\nAction completed successfully`);
+    if (wasUndo) {
+      this.history.pop(); // the action being undone
+      this.complete("door_lock", `Undone\nDoor Lock: ${this.stateText("door_lock")}`);
+    } else {
+      this.record("door_lock", before, this.states.door_lock);
+      this.complete("door_lock", `Door Lock: ${this.stateText("door_lock")}\nAction completed successfully`);
+    }
+  }
+
+  // ---------------------------------------------------------------- undo
+  record(id, before, after) {
+    if (before === after) return;
+    this.history.push({ id, before, after });
+    if (this.history.length > 20) this.history.shift();
+  }
+
+  get canUndo() { return this.history.length > 0 && !this.doorPending; }
+
+  /** What the Undo button would do, e.g. "Undo: Lights back to Off" ("" when there is nothing to undo). */
+  get undoLabel() {
+    const top = this.history.at(-1);
+    if (!top) return "";
+    return `Undo: ${DEVICES.find(([id]) => id === top.id)[1]} back to ${this.valueText(top.id, top.before)}`;
+  }
+
+  /**
+   * Reverse the last completed action (repeat for earlier ones). Re-locking the door is safe and
+   * immediate; undoing a LOCK means unlocking, which needs the same mouse-only safety dialog.
+   */
+  undo() {
+    if (this.doorPending) return false;
+    const top = this.history.at(-1);
+    if (!top) {
+      this.feedback = "Nothing to undo";
+      this.onChange();
+      return false;
+    }
+    const name = DEVICES.find(([id]) => id === top.id)[1];
+    if (top.id === "door_lock" && top.before === false) {
+      this.undoingDoor = true;
+      this.doorPending = "unlock";
+      this.selectedIndex = null;
+      this.feedback = "Undo: unlocking the door\nExtra confirmation is required";
+      this.onChange();
+      return true;
+    }
+    this.history.pop();
+    this.states[top.id] = top.before;
+    const action = top.id === "door_lock" ? (top.before ? "lock" : "unlock")
+      : top.id === "thermostat" ? "set_temperature"
+      : top.before ? "turn_on" : "turn_off";
+    this.emit(top.id, action, "undo");
+    this.complete(top.id, `Undone\n${name}: ${this.stateText(top.id)}`);
+    return true;
   }
 
   complete(id, message) {
