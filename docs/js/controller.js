@@ -10,9 +10,12 @@ export const DEVICES = [
 ];
 
 export class SmartHome {
-  constructor({ onEvent = () => {}, onChange = () => {}, setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
+  constructor({ onEvent = () => {}, onChange = () => {}, setTimer = null, clearTimer = null } = {}) {
     this.onEvent = onEvent; this.onChange = onChange;
-    this.setTimer = setTimer; this.clearTimer = clearTimer;
+    // Browsers throw "Illegal invocation" if setTimeout/clearTimeout are called as methods of another
+    // object (this.setTimer(...)), so always wrap them in plain functions.
+    this.setTimer = (fn, ms) => (setTimer ?? setTimeout)(fn, ms);
+    this.clearTimer = (id) => (clearTimer ?? clearTimeout)(id);
     this.states = { lights: false, tv: false, speaker: false, thermostat: 20, fan: false, door_lock: true };
     this.selectedIndex = null;
     this.flashDevice = null;
@@ -216,9 +219,10 @@ export class SmartHome {
 
   /** State reported by Unity (e.g. changed with a debug key). Updates the UI without re-emitting. */
   applyExternalState(id, on) {
-    if (!(id in this.states) || id === "thermostat") return;
-    if (this.states[id] === on) return;
-    this.states[id] = on;
+    if (!(id in this.states)) return;
+    const value = id === "thermostat" ? (on ? 22 : 20) : on; // Unity's thermostat: on = 22°C, off = 20°C
+    if (this.states[id] === value) return;
+    this.states[id] = value;
     this.onChange();
   }
 

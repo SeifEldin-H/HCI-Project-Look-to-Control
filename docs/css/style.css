@@ -113,3 +113,92 @@ h2 { font-size: 17px; margin: 0 0 8px; }
 .undo.gaze-hover { background: #f3d58f; border-color: #c99a2e; }
 #load-error { background: #ffe3e0; border-bottom: 3px solid #c0392b; color: #6d1f17; padding: 14px 20px; font-size: 15px; line-height: 1.5; }
 #load-error[hidden] { display: none; }
+
+/* ===================================================================== header toggle */
+.top-right { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.contrast-toggle {
+  font-size: 13px; font-weight: 700; padding: 7px 12px; border-radius: 8px; cursor: pointer;
+  border: 1px solid #b4c3d3; background: #fff; color: var(--navy);
+}
+
+/* ===================================================================== HIGH CONTRAST
+   Pure black and white with yellow / cyan / green accents. Every text and background pair is meant
+   to reach WCAG AAA (7:1), borders 3:1 (tests/browser_check.py measures this in a real browser).
+   No opacity anywhere (it would lower contrast), and state is shown by outlines and text as well as
+   colour, so it still works for people who can't tell the colours apart. */
+html[data-contrast="high"] { color-scheme: dark; }
+html[data-contrast="high"] body { background: #000; color: #fff; }
+html[data-contrast="high"] h1, html[data-contrast="high"] h2 { color: #fff; }
+html[data-contrast="high"] h2 { font-size: 19px; }
+html[data-contrast="high"] #tracking-label, html[data-contrast="high"] .hint, html[data-contrast="high"] .status,
+html[data-contrast="high"] .caption, html[data-contrast="high"] .privacy, html[data-contrast="high"] .log-panel,
+html[data-contrast="high"] .log-panel summary { color: #fff; font-size: 15px; }
+html[data-contrast="high"] .caption, html[data-contrast="high"] .status { max-width: 520px; }
+html[data-contrast="high"] .contrast-toggle { background: #fff; color: #000; border: 3px solid #fff; font-size: 15px; }
+
+/* keyboard / switch-access focus: very thick yellow ring */
+html[data-contrast="high"] :focus-visible { outline: 4px solid #ffff00; outline-offset: 3px; }
+
+/* device buttons */
+html[data-contrast="high"] .device-card { background: #000; color: #fff; border: 3px solid #fff; transition: none; } /* no fading through grey */
+html[data-contrast="high"] .device-card .dc-name { font-size: 21px; }
+html[data-contrast="high"] .device-card .dc-state { font-size: 17px; font-weight: 700; }
+html[data-contrast="high"] .device-card.selected { background: #ffff00; color: #000; box-shadow: inset 0 0 0 5px #000; }
+html[data-contrast="high"] .device-card.selected.danger { background: #ff8080; color: #000; }
+html[data-contrast="high"] .device-card.success { background: #00ff66; color: #000; box-shadow: inset 0 0 0 5px #000; }
+
+html[data-contrast="high"] .feedback { background: #000; color: #fff; border: 3px solid #fff; font-size: 17px; }
+
+/* Confirm / Undo */
+html[data-contrast="high"] .confirm { background: #fff; color: #000; border: 3px solid #fff; }
+html[data-contrast="high"] .undo { background: #00ffff; color: #000; border: 3px solid #fff; }
+html[data-contrast="high"] .confirm.gaze-hover, html[data-contrast="high"] .undo.gaze-hover {
+  background: #ffff00; color: #000; border-color: #fff; box-shadow: inset 0 0 0 5px #000; outline: 4px solid #ffff00; outline-offset: 3px; transform: none;
+}
+/* disabled: still fully readable, shown by a dashed border instead of by fading */
+html[data-contrast="high"] .confirm:disabled, html[data-contrast="high"] .undo:disabled,
+html[data-contrast="high"] .controls button:disabled { background: #000; color: #d0d0d0; border: 3px dashed #d0d0d0; opacity: 1; cursor: not-allowed; }
+
+html[data-contrast="high"] .controls button { background: #000; color: #fff; border: 3px solid #fff; font-size: 16px; font-weight: 700; }
+html[data-contrast="high"] .controls button:not(:disabled):hover { background: #fff; color: #000; }
+
+/* the stage and the 2D plan */
+html[data-contrast="high"] .stage { background: #000; border: 3px solid #fff; }
+html[data-contrast="high"] #unity-canvas { background: #000; }
+html[data-contrast="high"] .unity-loading { background: #000; color: #fff; border-top: 2px solid #fff; font-size: 14px; }
+html[data-contrast="high"] .unity-loading .bar { background: #000; border: 2px solid #fff; height: 12px; }
+html[data-contrast="high"] #unity-bar-fill { background: #ffff00; }
+html[data-contrast="high"] #room-plan rect:not(.plan-item) { fill: #000; stroke: #fff; stroke-width: 3; }
+html[data-contrast="high"] #room-plan line, html[data-contrast="high"] #room-plan path { stroke: #fff; stroke-width: 3; }
+html[data-contrast="high"] #room-plan .plan-item { fill: #000; stroke: #fff; stroke-width: 3; }
+html[data-contrast="high"] #room-plan .plan-item.chosen { fill: #ffff00; }
+html[data-contrast="high"] #room-plan .plan-item.danger { fill: #ff8080; }
+html[data-contrast="high"] #room-plan text { fill: #fff; font-size: 12px; }
+html[data-contrast="high"] #room-plan .plan-item.chosen + .plan-label,
+html[data-contrast="high"] #room-plan .plan-item.danger + .plan-label { fill: #000; }
+
+/* the gaze ring: thick yellow band with a black AND a white edge, so it is visible on black, white or yellow */
+html[data-contrast="high"] #gaze-ring {
+  border: 8px solid #ffff00;
+  box-shadow: 0 0 0 4px #000, 0 0 0 7px #fff, inset 0 0 0 3px #000, inset 0 0 0 5px #fff;
+}
+
+/* calibration screen, door dialog, load error */
+html[data-contrast="high"] #calibration { background: #000; }
+html[data-contrast="high"] #cal-cancel { background: #000; color: #fff; border: 3px solid #fff; font-size: 16px; font-weight: 700; }
+html[data-contrast="high"] .modal { background: rgba(0, 0, 0, .88); }
+html[data-contrast="high"] .modal-box { background: #000; border: 4px solid #fff; box-shadow: none; }
+html[data-contrast="high"] .modal-box h3 { color: #ffff00; }
+html[data-contrast="high"] .modal-box p { color: #fff; font-size: 17px; }
+html[data-contrast="high"] .modal-buttons button { background: #fff; color: #000; border: 3px solid #fff; font-weight: 800; }
+html[data-contrast="high"] .modal-buttons .danger-btn { background: #ffff00; color: #000; }
+html[data-contrast="high"] #load-error { background: #000; color: #fff; border-bottom: 5px solid #ffff00; font-size: 17px; }
+html[data-contrast="high"] .log-panel pre { background: #000; color: #fff; border: 2px solid #fff; font-size: 13px; }
+
+/* Windows "forced colors" mode: the system picks the colours, so make sure selection doesn't rely on background colour */
+@media (forced-colors: active) {
+  .device-card.selected, .device-card.success { outline: 4px solid Highlight; outline-offset: -4px; }
+  .confirm.gaze-hover, .undo.gaze-hover { outline: 4px solid Highlight; }
+  .plan-item.chosen { stroke: Highlight; stroke-width: 5; }
+  #gaze-ring { forced-color-adjust: none; }
+}

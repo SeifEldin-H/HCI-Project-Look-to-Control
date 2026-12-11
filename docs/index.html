@@ -4,6 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Look to Control — Smart Home Prototype</title>
+  <script>
+    // Apply the saved high-contrast choice (or the system's "more contrast" setting) before the first paint.
+    try {
+      var saved = localStorage.getItem("ltc-high-contrast");
+      var on = saved === null ? !!(window.matchMedia && matchMedia("(prefers-contrast: more)").matches) : saved === "1";
+      document.documentElement.dataset.contrast = on ? "high" : "normal";
+    } catch (e) { document.documentElement.dataset.contrast = "normal"; }
+  </script>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -12,7 +20,7 @@
     // If the app script fails to start, say why instead of showing a half-empty page.
     (function () {
       var banner = document.getElementById("load-error");
-      var FILES = ["js/app.js", "js/config.js", "js/gaze-core.js", "js/tracker.js", "js/controller.js", "js/unity-bridge.js"];
+      var FILES = ["js/app.js", "js/config.js", "js/gaze-core.js", "js/tracker.js", "js/controller.js", "js/unity-bridge.js", "js/contrast.js"];
       function show(title, detail) {
         banner.innerHTML = "<b></b><span></span>";
         banner.firstChild.textContent = title; banner.lastChild.textContent = " " + detail; banner.hidden = false;
@@ -45,7 +53,10 @@
   </script>
   <header class="top">
     <h1>Look to Control</h1>
-    <span id="tracking-label">Camera Off &nbsp;|&nbsp; Mouse Mode</span>
+    <div class="top-right">
+      <button id="contrast-btn" class="contrast-toggle" type="button" aria-pressed="false">High contrast: Off</button>
+      <span id="tracking-label">Camera Off &nbsp;|&nbsp; Mouse Mode</span>
+    </div>
   </header>
 
   <main class="layout">

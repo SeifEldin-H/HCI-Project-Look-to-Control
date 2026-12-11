@@ -3,19 +3,21 @@ import { UNITY, UNITY_ID_MAP } from "./config.js";
 
 /** Browser action name -> the on/off/toggle actions Unity's SmartObject understands.
  *  For the door lock, "on" means locked and "off" means unlocked. */
-export function translateAction(action) {
+export function translateAction(action, state = "") {
   switch (action) {
     case "turn_on": case "lock": return "on";
     case "turn_off": case "unlock": return "off";
     case "toggle": return "toggle";
-    default: return null; // e.g. "set_temperature": no thermostat object in Unity yet
+    // The thermostat is "on" at 22°C and "off" at 20°C. `state` is the text after the change, e.g. "22°C".
+    case "set_temperature": return parseFloat(state) >= 21 ? "on" : "off";
+    default: return null;
   }
 }
 
 /** A device_action event -> the JSON string for CommandRouter.HandleJson, or null if not mappable. */
 export function toUnityCommand(event, idMap = UNITY_ID_MAP) {
   const id = idMap[event.device_id] ?? null;
-  const action = translateAction(event.action);
+  const action = translateAction(event.action, event.state);
   if (!id || !action) return null;
   return JSON.stringify({ id, action });
 }
@@ -86,8 +88,9 @@ export class UnityBridge {
   /** Make Unity match the page's current device states (e.g. the door starts locked). */
   syncAll(states) {
     for (const [deviceId, value] of Object.entries(states)) {
-      if (typeof value !== "boolean") continue; // the thermostat has no Unity object
-      const action = deviceId === "door_lock" ? (value ? "lock" : "unlock") : (value ? "turn_on" : "turn_off");
+      // The thermostat is a number (20 or 22): 22 means "on" in Unity.
+      const on = deviceId === "thermostat" ? value >= 21 : Boolean(value);
+      const action = deviceId === "door_lock" ? (on ? "lock" : "unlock") : (on ? "turn_on" : "turn_off");
       const cmd = toUnityCommand({ device_id: deviceId, action });
       if (cmd) this.send(cmd);
     }

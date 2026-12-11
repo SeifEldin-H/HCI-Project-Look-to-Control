@@ -5,6 +5,7 @@ import { TARGETS, CAL, extractGazeFeatures } from "./gaze-core.js";
 import { GazeTracker, DwellSelector, BlinkClicker, CONFIRM, UNDO, CLICK } from "./tracker.js";
 import { SmartHome, DEVICES, CalibrationSession, qualityText } from "./controller.js";
 import { UnityBridge, toUnityCommand } from "./unity-bridge.js";
+import { CALIBRATION_COLORS } from "./contrast.js";
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -16,7 +17,7 @@ const el = {
   trackBtn: $("tracking-btn"), calBtn: $("calibrate-btn"), mouseBtn: $("mouse-btn"),
   ring: $("gaze-ring"), cal: $("calibration"), calCanvas: $("cal-canvas"), calCancel: $("cal-cancel"),
   modal: $("door-modal"), doorTitle: $("door-title"), doorConfirm: $("door-confirm"), doorCancel: $("door-cancel"),
-  log: $("log"), voiceBtn: $("voice-btn"), voiceStatus: $("voice-status"),
+  log: $("log"), voiceBtn: $("voice-btn"), voiceStatus: $("voice-status"), contrastBtn: $("contrast-btn"),
 };
 const RING = 52;
 const ACTION_MARGIN = 30;            // px: Confirm's and Undo's gaze targets are bigger than the buttons
@@ -433,28 +434,28 @@ function stepCalibration(features, now) {
 }
 
 function drawCalibration(info) {
-  const w = innerWidth, h = innerHeight;
+  const w = innerWidth, h = innerHeight, C = CALIBRATION_COLORS[highContrast ? "high" : "normal"];
   ctx.clearRect(0, 0, w, h);
-  ctx.textAlign = "center"; ctx.fillStyle = "#fff"; ctx.font = "bold 20px system-ui, sans-serif";
+  ctx.textAlign = "center"; ctx.fillStyle = C.title; ctx.font = `bold ${highContrast ? 24 : 20}px system-ui, sans-serif`;
   ctx.fillText(`CALIBRATION - Point ${Math.min(calibration.index + 1, TARGETS.length)}/${TARGETS.length}`, w / 2, 44);
-  ctx.fillStyle = "#cfd8e3"; ctx.font = "15px system-ui, sans-serif";
-  ctx.fillText("Keep your head still and relaxed - move only your eyes. Try not to blink.", w / 2, 74);
+  ctx.fillStyle = C.hint; ctx.font = `${highContrast ? 18 : 15}px system-ui, sans-serif`;
+  ctx.fillText("Keep your head still and relaxed - move only your eyes. Try not to blink.", w / 2, 78);
 
   const [nx, ny] = calibration.target, x = nx * w, y = ny * h;
-  ctx.beginPath(); ctx.arc(x, y, 22, 0, Math.PI * 2); ctx.fillStyle = "#ffeb3b"; ctx.fill();
-  ctx.lineWidth = 3; ctx.strokeStyle = "#fff"; ctx.stroke();
-  ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fillStyle = "#111"; ctx.fill();
+  ctx.beginPath(); ctx.arc(x, y, 22, 0, Math.PI * 2); ctx.fillStyle = C.target; ctx.fill();
+  ctx.lineWidth = highContrast ? 4 : 3; ctx.strokeStyle = C.targetEdge; ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 5, 0, Math.PI * 2); ctx.fillStyle = C.targetDot; ctx.fill();
 
   ctx.lineWidth = info.elapsed < CAL.settleSeconds ? 3 : 5;
-  if (info.elapsed < CAL.settleSeconds) { // grey ring: eyes are still travelling to the target
-    ctx.strokeStyle = "#666"; ctx.beginPath(); ctx.arc(x, y, 34, 0, Math.PI * 2); ctx.stroke();
-  } else {                                 // green ring fills with CLEAN frames collected
+  if (info.elapsed < CAL.settleSeconds) { // outline ring: eyes are still travelling to the target
+    ctx.strokeStyle = C.ringWait; ctx.beginPath(); ctx.arc(x, y, 34, 0, Math.PI * 2); ctx.stroke();
+  } else {                                 // bright ring fills with CLEAN frames collected
     const frac = Math.min(1, info.count / CAL.sampleTargetFrames);
-    if (frac > 0) { ctx.strokeStyle = "#00ff88"; ctx.beginPath(); ctx.arc(x, y, 34, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2); ctx.stroke(); }
+    if (frac > 0) { ctx.strokeStyle = C.ringFill; ctx.beginPath(); ctx.arc(x, y, 34, -Math.PI / 2, -Math.PI / 2 + frac * Math.PI * 2); ctx.stroke(); }
   }
-  ctx.font = "13px system-ui, sans-serif"; ctx.fillStyle = frameNote ? "#ff9966" : "#88ddaa";
-  ctx.fillText(`Clean frames ${info.count}/${CAL.sampleTargetFrames}` + (frameNote ? `   -   ${frameNote}` : ""), w / 2, h - 52);
-  ctx.fillStyle = "#9aa7b5"; ctx.fillText("Follow the yellow target - the green ring fills while it is being measured - Esc cancels", w / 2, h - 28);
+  ctx.font = `${highContrast ? 17 : 13}px system-ui, sans-serif`; ctx.fillStyle = frameNote ? C.warn : C.ok;
+  ctx.fillText(`Clean frames ${info.count}/${CAL.sampleTargetFrames}` + (frameNote ? `   -   ${frameNote}` : ""), w / 2, h - 56);
+  ctx.fillStyle = C.note; ctx.fillText("Follow the yellow target - the ring fills while it is being measured - Esc cancels", w / 2, h - 28);
 }
 
 el.calBtn.addEventListener("click", startCalibration);
@@ -481,6 +482,29 @@ function startUnity() {
     el.caption.textContent = CAPTION_PLAN + " (No Unity build found in docs/unity/Build.)";
   });
 }
+
+// ------------------------------------------------------------------ high contrast
+// The mode is set on <html data-contrast="high"> (an inline script in index.html applies the saved
+// choice, or the system's "more contrast" setting, before the first paint, so there is no flash).
+const CONTRAST_KEY = "ltc-high-contrast";
+let highContrast = document.documentElement.dataset.contrast === "high";
+function setHighContrast(on, save = true) {
+  highContrast = on;
+  document.documentElement.dataset.contrast = on ? "high" : "normal";
+  el.contrastBtn.setAttribute("aria-pressed", String(on));
+  el.contrastBtn.textContent = `High contrast: ${on ? "On" : "Off"}`;
+  if (save) { try { localStorage.setItem(CONTRAST_KEY, on ? "1" : "0"); } catch { /* private mode: just don't remember */ } }
+  targetsStamp = 0; // sizes can change slightly: refresh the gaze targets
+}
+el.contrastBtn.addEventListener("click", () => setHighContrast(!highContrast));
+setHighContrast(highContrast, false); // sync the button with what the page started with
+// Follow the system setting live, unless the user has chosen explicitly.
+try {
+  window.matchMedia("(prefers-contrast: more)").addEventListener("change", (e) => {
+    let chosen = null; try { chosen = localStorage.getItem(CONTRAST_KEY); } catch { /* ignore */ }
+    if (chosen === null) setHighContrast(e.matches, false);
+  });
+} catch { /* old browsers */ }
 
 // ------------------------------------------------------------------ voice control
 // Loaded separately: if js/voice.js is missing or the browser has no speech recognition, only the
@@ -519,7 +543,7 @@ window.addEventListener("beforeunload", () => stream?.getTracks().forEach((t) =>
 
 // Handy for debugging in the browser console (and used by the automated smoke test).
 window.__lookToControl = {
-  home, tracker, handleResult, renderMarker, get voice() { return voice; },
+  home, tracker, handleResult, renderMarker, get voice() { return voice; }, get highContrast() { return highContrast; },
   get markerDisp() { return markerDisp; }, get markerTarget() { return markerTarget; },
   get blinkNote() { return blinkNote; },
   startCalibration, // needs the camera running; see _forceGazeMode for tests

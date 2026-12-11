@@ -21,11 +21,12 @@ export const UNITY = {
 };
 
 // Browser app device id -> Unity SmartObject "Object Id" (same table as UdpEventReceiver in Unity).
-// The thermostat has no Unity object yet, so it is not listed.
+// The thermostat is a SmartThermostat in Unity: "on" shows 22°C and "off" shows 20°C.
 export const UNITY_ID_MAP = {
   lights: "lamp_floor",
   tv: "tv_wall",
   speaker: "speaker",
   fan: "fan_ceiling",
   door_lock: "door_lock",
+  thermostat: "thermostat",
 };
