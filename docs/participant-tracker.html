@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Look to Control — Participant Tracker</title>
+<style>
+  :root { font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color:#172b45; background:#f3f6fb; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:28px 16px; }
+  main { max-width:900px; margin:auto; }
+  h1 { margin:0 0 6px; font-size:clamp(25px,4vw,36px); }
+  .sub { margin:0 0 22px; color:#53657d; }
+  .panel { background:white; border:1px solid #d7e0eb; border-radius:14px; padding:20px; margin:14px 0; box-shadow:0 3px 14px #20354a0a; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:14px; }
+  label { display:block; font-weight:650; font-size:14px; margin-bottom:6px; }
+  input, select, textarea { width:100%; padding:11px 12px; border:1px solid #bdcad9; border-radius:8px; background:white; color:#172b45; font:inherit; }
+  textarea { min-height:72px; resize:vertical; }
+  button { border:0; border-radius:9px; padding:11px 16px; font:inherit; font-weight:650; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .primary { background:#1e5ca8; color:white; }
+  .secondary { background:#e9eff7; color:#193653; }
+  .danger { background:#fff0ee; color:#9c3025; }
+  .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:16px; }
+  .timer { font-size:42px; font-weight:750; font-variant-numeric:tabular-nums; margin:10px 0; }
+  .status { color:#53657d; min-height:22px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th,td { text-align:left; padding:10px 8px; border-bottom:1px solid #e5ebf2; }
+  th { color:#53657d; }
+  .table-wrap { overflow-x:auto; }
+  .small { color:#687b91; font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Look to Control — Participant Tracker</h1>
+  <p class="sub">Simple manual study log. Data stays in this browser until you export the CSV.</p>
+
+  <section class="panel">
+    <div class="grid">
+      <div><label for="participant">Participant ID</label><input id="participant" value="P01" maxlength="20"></div>
+      <div><label for="condition">Condition</label><select id="condition"><option value="Mouse">Mouse</option><option value="Gaze + Blink">Gaze + Blink</option><option value="Voice">Voice</option></select></div>
+      <div><label for="task">Task</label><select id="task"><option value="T01 — Lights on">T01 — Lights on</option><option value="T02 — TV on">T02 — TV on</option><option value="T03 — Speaker on">T03 — Speaker on</option><option value="T04 — Fan on">T04 — Fan on</option><option value="T05 — Set thermostat">T05 — Set thermostat</option><option value="T06 — Unlock door">T06 — Unlock door</option></select></div>
+    </div>
+    <div class="timer" id="timer">00:00.0</div>
+    <div class="status" id="status">Ready. Select the participant, condition and task, then start.</div>
+    <div class="actions">
+      <button class="primary" id="start">Start task</button>
+      <button class="secondary" id="finish" disabled>Finish task</button>
+      <button class="secondary" id="reset" disabled>Reset timer</button>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="grid">
+      <div><label for="success">Task outcome</label><select id="success"><option value="Successful">Successful</option><option value="Unsuccessful">Unsuccessful</option><option value="Abandoned">Abandoned</option></select></div>
+      <div><label for="errors">Wrong selections / activations</label><input id="errors" type="number" min="0" step="1" value="0"></div>
+    </div>
+    <div style="margin-top:14px"><label for="notes">Notes (optional, anonymous)</label><textarea id="notes" placeholder="e.g. selected the TV by mistake; needed one reminder"></textarea></div>
+    <p class="small">When you click Finish task, the current result is saved in this browser. You can change the outcome and notes before finishing.</p>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin:0 0 12px">Recorded tasks (<span id="count">0</span>)</h2>
+    <div class="table-wrap">
+      <table><thead><tr><th>Participant</th><th>Condition</th><th>Task</th><th>Time</th><th>Outcome</th><th>Errors</th></tr></thead><tbody id="rows"><tr><td colspan="6" class="small">No tasks recorded yet.</td></tr></tbody></table>
+    </div>
+    <div class="actions">
+      <button class="primary" id="export">Export CSV</button>
+      <button class="danger" id="clear">Clear all records</button>
+    </div>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const KEY = "lookToControlParticipantTracker_v1";
+  let records = [];
+  try { records = JSON.parse(localStorage.getItem(KEY) || "[]"); } catch { records = []; }
+  let startedAt = null, ticker = null, elapsed = 0;
+
+  const fmt = ms => {
+    const tenths = Math.floor(ms / 100);
+    const mins = Math.floor(tenths / 600);
+    const secs = Math.floor((tenths % 600) / 10);
+    return `${String(mins).padStart(2,"0")}:${String(secs).padStart(2,"0")}.${tenths % 10}`;
+  };
+  const save = () => localStorage.setItem(KEY, JSON.stringify(records));
+  const draw = () => {
+    $("count").textContent = records.length;
+    $("rows").innerHTML = records.length ? records.slice().reverse().map(r =>
+      `<tr><td>${escapeHtml(r.participant)}</td><td>${escapeHtml(r.condition)}</td><td>${escapeHtml(r.task)}</td><td>${fmt(r.duration_ms)}</td><td>${escapeHtml(r.outcome)}</td><td>${r.errors}</td></tr>`
+    ).join("") : '<tr><td colspan="6" class="small">No tasks recorded yet.</td></tr>';
+  };
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  $("start").addEventListener("click", () => {
+    if (!$("participant").value.trim()) { $("status").textContent = "Enter a participant ID first."; return; }
+    startedAt = Date.now(); elapsed = 0;
+    $("start").disabled = true; $("finish").disabled = false; $("reset").disabled = false;
+    $("status").textContent = "Task running. Click Finish task when the participant is done.";
+    ticker = setInterval(() => { elapsed = Date.now() - startedAt; $("timer").textContent = fmt(elapsed); }, 100);
+  });
+  $("finish").addEventListener("click", () => {
+    if (startedAt === null) return;
+    elapsed = Date.now() - startedAt; clearInterval(ticker); ticker = null;
+    records.push({
+      participant: $("participant").value.trim(),
+      condition: $("condition").value,
+      task: $("task").value,
+      duration_ms: elapsed,
+      duration_seconds: (elapsed / 1000).toFixed(2),
+      outcome: $("success").value,
+      errors: Math.max(0, Number.parseInt($("errors").value, 10) || 0),
+      notes: $("notes").value.trim(),
+      recorded_at: new Date().toISOString()
+    });
+    save(); draw(); startedAt = null;
+    $("timer").textContent = fmt(elapsed);
+    $("status").textContent = "Saved. Select the next task or participant and start again.";
+    $("start").disabled = false; $("finish").disabled = true; $("reset").disabled = true;
+    $("errors").value = "0"; $("notes").value = "";
+  });
+  $("reset").addEventListener("click", () => {
+    if (ticker) clearInterval(ticker);
+    ticker = null; startedAt = null; elapsed = 0; $("timer").textContent = "00:00.0";
+    $("start").disabled = false; $("finish").disabled = true; $("reset").disabled = true;
+    $("status").textContent = "Timer reset. Ready to start.";
+  });
+  $("export").addEventListener("click", () => {
+    if (!records.length) { $("status").textContent = "No records to export yet."; return; }
+    const cols = ["participant","condition","task","duration_seconds","outcome","errors","notes","recorded_at"];
+    const csv = [cols.join(","), ...records.map(r => cols.map(k => `"${String(r[k] ?? "").replace(/"/g,'""')}"`).join(","))].join("\r\n");
+    const blob = new Blob(["\ufeff" + csv], {type:"text/csv;charset=utf-8"});
+    const url = URL.createObjectURL(blob); const a = document.createElement("a");
+    a.href = url; a.download = "look-to-control-results.csv"; a.click(); URL.revokeObjectURL(url);
+  });
+  $("clear").addEventListener("click", () => {
+    if (!confirm("Delete all locally saved tracker records? Export your CSV first if you need them.")) return;
+    records = []; save(); draw(); $("status").textContent = "All records cleared.";
+  });
+  draw();
+})();
+</script>
+</body>
+</html>
