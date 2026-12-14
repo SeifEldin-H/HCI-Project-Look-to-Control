@@ -1,0 +1,9 @@
+participant,condition,task,duration_seconds,outcome,errors,notes,recorded_at
+P01,Voice,T04 — Fan on,171.73,Successful,0,Completed smoothly,2026-12-14T18:22:14.410Z
+P01,Gaze + Blink,T06 — Unlock door,61.6,Successful,2,"His glasses interfered with the gaze-and-scan control, making it difficult to use",2026-12-14T18:26:52.185Z
+P02,Voice,T01 — Lights on,80.4,Successful,0,he was not able to give more than one voice command each command must be given alone for the task to be performed,2026-12-14T18:34:19.704Z
+P03,Gaze + Blink,T03 — Speaker on,57.1,Successful,0,The gaze tracking wasn't very accurate in its response.,2026-12-14T18:45:08.920Z
+P04,Voice,T02 — TV on,119.7,Successful,0,Completed smoothly,2026-12-14T18:56:41.315Z
+P05,Gaze + Blink,T01 — Lights on,203.4,Unsuccessful,1,"His eyes were small, causing it to glitch while he was trying to use the gaze-and-blink feature.",2026-12-14T19:07:25.840Z
+P06,Voice,T05 — Set thermostat,74.2,Successful,0,Completed smoothly,2026-12-14T19:15:49.118Z
+,,,,,,,2026-12-14T19:21:33.502Z
