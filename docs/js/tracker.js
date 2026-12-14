@@ -5,9 +5,13 @@ import { OneEuroFilter, median, percentile, clamp } from "./gaze-core.js";
 /** Hit values for the two action buttons (device buttons are hit as their index 0..5). */
 export const CONFIRM = "confirm";
 export const UNDO = "undo";
-// Both act on a short blink, the moment the hold time is reached, because they only do something
-// when the gaze is steadily on them and (for Confirm) a device is highlighted.
-const FAST_TARGETS = new Set([CONFIRM, UNDO]);
+// The two buttons of the door safety dialog (only targets while that dialog is open).
+export const DOOR_CONFIRM = "door-confirm";
+export const DOOR_CANCEL = "door-cancel";
+// These act on a short blink, the moment the hold time is reached, because they only do something
+// when the gaze is steadily on them. Cancel is always safe, so it is fast too. DOOR_CONFIRM is
+// deliberately NOT here: it needs the longer 0.5-1.2 s blink (and a held gaze, see app.js).
+const FAST_TARGETS = new Set([CONFIRM, UNDO, DOOR_CANCEL]);
 
 export const EYE = {
   openMax: 0.40,        // blink score above this: eyelids are moving, freeze the marker
@@ -139,12 +143,12 @@ export class DwellSelector {
   reset() { this.candidate = null; }
   /** After a click, stay quiet on that button until the user looks away. */
   markClicked(hit) { this.clickedHit = hit; }
-  /** Returns the device index to highlight, or null. The Confirm and Undo buttons are never "selected". */
+  /** Returns the device index to highlight, or null. Action buttons (Confirm, Undo, the door dialog) are never "selected". */
   update(hit, now, selectedIndex) {
     if (hit !== null && hit === this.clickedHit) { this.candidate = null; return null; }
     this.clickedHit = null;
     if (hit !== this.candidate) { this.candidate = hit; this.since = now; return null; }
-    if (hit !== null && !FAST_TARGETS.has(hit) && now - this.since > this.dwell && hit !== selectedIndex) return hit;
+    if (Number.isInteger(hit) && now - this.since > this.dwell && hit !== selectedIndex) return hit;
     return null;
   }
 }

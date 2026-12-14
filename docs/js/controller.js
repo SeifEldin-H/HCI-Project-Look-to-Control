@@ -143,13 +143,14 @@ export class SmartHome {
     this.onChange();
   }
 
-  confirmDoor() {
+  /** source: "mouse" (a click) or "blink" (held gaze + blink). Voice can never confirm the door. */
+  confirmDoor(source = "mouse") {
     const action = this.doorPending;
     if (!action) return;
     const wasUndo = this.undoingDoor, before = this.states.door_lock;
     this.doorPending = null; this.undoingDoor = false;
     this.states.door_lock = action === "lock";
-    this.emit("door_lock", action, "mouse_safety_confirmation");
+    this.emit("door_lock", action, `${source}_safety_confirmation`);
     if (wasUndo) {
       this.history.pop(); // the action being undone
       this.complete("door_lock", `Undone\nDoor Lock: ${this.stateText("door_lock")}`);

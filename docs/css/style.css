@@ -15,7 +15,7 @@ h2 { font-size: 17px; margin: 0 0 8px; }
 .top { display: flex; justify-content: space-between; align-items: center; padding: 16px 0 8px; gap: 12px; flex-wrap: wrap; }
 #tracking-label { color: #53677d; font-weight: 700; font-size: 13px; }
 
-.layout { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, 480px); gap: 24px; align-items: start; }
+.layout { display: grid; grid-template-columns: minmax(320px, 1fr) minmax(320px, min(620px, 48vw)); gap: 24px; align-items: start; }
 @media (max-width: 860px) { .layout { grid-template-columns: 1fr; } }
 
 /* devices */
@@ -52,7 +52,7 @@ h2 { font-size: 17px; margin: 0 0 8px; }
 .confirm.gaze-hover, .undo.gaze-hover { background: #8fb8e8; border-color: #4d90d9; box-shadow: inset 0 3px 8px rgba(0,0,0,.18); transform: translateY(1px); }
 
 /* stage: Unity canvas, or the 2D plan */
-.stage { position: relative; width: 100%; max-width: 480px; aspect-ratio: 4 / 3; background: #fff4d9;
+.stage { position: relative; width: 100%; max-width: 620px; aspect-ratio: 4 / 3; background: #fff4d9;
   border: 1px solid #d8c8a9; border-radius: 6px; overflow: hidden; }
 #unity-canvas, #room-plan { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .stage[data-mode="unity"] #room-plan { display: none; }
@@ -71,9 +71,9 @@ h2 { font-size: 17px; margin: 0 0 8px; }
 .plan-tv.chosen { fill: #5b86a8; }
 .plan-item.danger { fill: #ffc4c4; }
 .plan-label { text-anchor: middle; font-weight: 700; pointer-events: none; }
-.caption { color: #53677d; font-size: 12px; margin: 6px 0 0; max-width: 480px; }
+.caption { color: #53677d; font-size: 12px; margin: 6px 0 0; max-width: 620px; }
 
-.status { color: var(--muted); font-size: 13px; margin: 10px 0 0; max-width: 480px; }
+.status { color: var(--muted); font-size: 13px; margin: 10px 0 0; max-width: 620px; }
 /* the camera feed is analysed but never shown; visually hidden, NOT display:none (that can stop frame decoding) */
 .camera-hidden { position: fixed; left: 0; bottom: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 
@@ -81,7 +81,6 @@ h2 { font-size: 17px; margin: 0 0 8px; }
 .controls button { font-size: 15px; padding: 9px 14px; border-radius: 8px; border: 1px solid #b4c3d3; background: #fff; color: var(--navy); cursor: pointer; }
 .controls button:disabled { opacity: .5; cursor: not-allowed; }
 .hint { color: var(--muted); font-size: 12px; margin-left: auto; }
-.voice-status { margin-left: 0; max-width: 360px; }
 .log-panel { margin-top: 14px; font-size: 13px; color: var(--muted); }
 .log-panel pre { background: #fff; border: 1px solid var(--line); padding: 8px; border-radius: 6px; max-height: 150px; overflow: auto; font-size: 11px; }
 .privacy { color: var(--muted); font-size: 12px; margin: 10px 0 0; }
@@ -103,11 +102,12 @@ h2 { font-size: 17px; margin: 0 0 8px; }
 /* door safety modal */
 .modal { position: fixed; inset: 0; z-index: 2000; background: rgba(10, 20, 35, .55); display: grid; place-items: center; }
 .modal[hidden] { display: none; }
-.modal-box { background: #fff5f1; border-radius: 12px; padding: 26px 28px; max-width: 440px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
+.modal-box { background: #fff5f1; border-radius: 12px; padding: 28px 32px; max-width: 560px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,.3); }
 .modal-box h3 { color: #9d302c; font-size: 24px; margin: 0 0 10px; }
 .modal-box p { color: #334456; font-size: 14px; line-height: 1.5; margin: 0 0 16px; }
-.modal-buttons { display: flex; gap: 12px; justify-content: center; }
-.modal-buttons button { font-size: 16px; padding: 12px 18px; border-radius: 8px; border: 1px solid #c9b8b4; background: #fff; cursor: pointer; }
+.modal-buttons { display: flex; gap: 20px; justify-content: center; }
+/* big, well separated buttons: they are aimed at with the eyes */
+.modal-buttons button { font-size: 20px; padding: 20px 30px; min-width: 150px; border-radius: 10px; border: 2px solid #c9b8b4; background: #fff; cursor: pointer; }
 .modal-buttons .danger-btn { background: #ffc4bd; font-weight: 800; }
 
 .undo.gaze-hover { background: #f3d58f; border-color: #c99a2e; }
@@ -133,7 +133,7 @@ html[data-contrast="high"] h2 { font-size: 19px; }
 html[data-contrast="high"] #tracking-label, html[data-contrast="high"] .hint, html[data-contrast="high"] .status,
 html[data-contrast="high"] .caption, html[data-contrast="high"] .privacy, html[data-contrast="high"] .log-panel,
 html[data-contrast="high"] .log-panel summary { color: #fff; font-size: 15px; }
-html[data-contrast="high"] .caption, html[data-contrast="high"] .status { max-width: 520px; }
+html[data-contrast="high"] .caption, html[data-contrast="high"] .status { max-width: 620px; }
 html[data-contrast="high"] .contrast-toggle { background: #fff; color: #000; border: 3px solid #fff; font-size: 15px; }
 
 /* keyboard / switch-access focus: very thick yellow ring */
@@ -202,3 +202,33 @@ html[data-contrast="high"] .log-panel pre { background: #000; color: #fff; borde
   .plan-item.chosen { stroke: Highlight; stroke-width: 5; }
   #gaze-ring { forced-color-adjust: none; }
 }
+
+/* ===================================================================== voice status panel */
+.voice-panel { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 12px; padding: 10px 14px;
+  background: #fff; border: 2px solid var(--line); border-radius: 8px; font-size: 14px; color: var(--navy); min-height: 44px; }
+.voice-dot { width: 12px; height: 12px; border-radius: 50%; background: #8896a6; flex: none; align-self: center; }
+.voice-panel[data-state="starting"] .voice-dot { background: #e0a100; }
+.voice-panel[data-state="listening"] .voice-dot { background: #1b9a4a; box-shadow: 0 0 0 4px rgba(27, 154, 74, .25); }
+.voice-panel[data-state="error"] { border-color: #c0392b; background: #fff1ef; }
+.voice-panel[data-state="error"] .voice-dot { background: #c0392b; }
+.voice-heard { font-style: italic; color: #1d4f91; font-weight: 600; }
+
+/* ===================================================================== door dialog: gaze highlight */
+.door-hint { font-weight: 600; min-height: 3em; }
+.modal-buttons button { transition: none; }
+.modal-buttons button.gaze-hover { outline: 4px solid #1d6fd8; outline-offset: 3px; background: #dbe9ff; }
+.modal-buttons .danger-btn.gaze-hover { background: #ffd9d4; }
+/* armed: gaze has been held on Confirm long enough, so a blink will now confirm */
+.modal-buttons .danger-btn.armed { outline: 5px solid #1b8a3b; outline-offset: 3px; background: #bfeacb; }
+
+html[data-contrast="high"] .voice-panel { background: #000; color: #fff; border: 3px solid #fff; font-size: 16px; }
+html[data-contrast="high"] .voice-dot { background: #fff; }
+html[data-contrast="high"] .voice-panel[data-state="starting"] .voice-dot { background: #ffd400; }
+html[data-contrast="high"] .voice-panel[data-state="listening"] .voice-dot { background: #00ff66; box-shadow: 0 0 0 4px #000, 0 0 0 7px #fff; }
+html[data-contrast="high"] .voice-panel[data-state="error"] { background: #000; border-color: #ff8080; }
+html[data-contrast="high"] .voice-panel[data-state="error"] .voice-dot { background: #ff8080; }
+html[data-contrast="high"] .voice-heard { color: #ffff00; font-style: normal; }
+html[data-contrast="high"] .door-hint { color: #fff; }
+html[data-contrast="high"] .modal-buttons button.gaze-hover { background: #ffff00; color: #000; outline: 4px solid #ffff00; outline-offset: 3px; }
+html[data-contrast="high"] .modal-buttons .danger-btn.gaze-hover { background: #ffff00; color: #000; }
+html[data-contrast="high"] .modal-buttons .danger-btn.armed { background: #00ff66; color: #000; outline: 5px solid #00ff66; outline-offset: 3px; }

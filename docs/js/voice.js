@@ -29,14 +29,31 @@ const NEEDS_DEVICE = new Set(["select", "turn_on", "turn_off", "toggle", "lock",
 
 export const VOICE_COOLDOWN_SECONDS = 1.0; // ignore the same command repeated within this time
 
+// Browsers write speech down differently from the Python app's Vosk recogniser: capital letters,
+// full stops ("Turn on the lights."), "T.V." or "T V", "OK", "unlocked". Tidy that up first so a
+// correctly-heard command isn't rejected over punctuation.
+const WORD_FORMS = new Map(Object.entries({
+  ok: "okay", locked: "lock", locks: "lock", unlocked: "unlock", unlocks: "unlock",
+  lamps: "lamp", fans: "fan", doors: "door", speakers: "speaker", televisions: "television", tvs: "tv", thermostats: "thermostat",
+}));
+export function normalizeSpeech(text) {
+  return (text ?? "").toLowerCase()
+    .replace(/\[unk\]/g, " ")
+    .replace(/\bt\.?\s*v\.?(?=[\s.,!?]|$)/g, "tv")   // "T V", "T.V.", "t. v."
+    .replace(/\bun\s+lock/g, "unlock")                   // "un lock"
+    .replace(/[^a-z0-9\s]/g, " ")                         // punctuation
+    .split(/\s+/).filter(Boolean).map((w) => WORD_FORMS.get(w) ?? w);
+}
+
 /**
  * Recognised words -> {device, action} or null if nothing usable.
  *   'turn on the lights' -> {lights, turn_on}   'unlock the door' -> {door_lock, unlock}
  *   'confirm' -> {null, confirm}                'fan' -> {fan, select}
- * (Identical behaviour to parse_voice_command in the Python app; tests/voice_cases.json checks it.)
+ * Same vocabulary and rules as parse_voice_command in the Python app (tests/voice_cases.json checks 51
+ * recorded phrases), plus the tidying above, so it is a little more forgiving than the Python one.
  */
 export function parseVoiceCommand(text) {
-  const words = (text ?? "").toLowerCase().split(/\s+/).filter((w) => w && w !== "[unk]");
+  const words = normalizeSpeech(text);
   if (!words.length) return null;
   let device = null;
   for (const w of words) if (DEVICE_WORDS.has(w)) { device = DEVICE_WORDS.get(w); break; }
@@ -57,16 +74,19 @@ export function parseVoiceCommand(text) {
 /**
  * Listens on the microphone and reports recognised commands.
  *   onCommand(device, action, text)     a usable command was heard
+ *   onInterim(text)                     what is being heard right now, before it is final ("" to clear)
  *   onStatus(state, detail)             state: off | starting | listening | error
  * `Engine` can be injected for tests; by default the browser's SpeechRecognition is used.
  */
+const LISTENING_HINT = "Listening. Say \u201cturn on the lights\u201d, or a device name (\u201cfan\u201d) and then \u201cconfirm\u201d, or \u201ccancel\u201d.";
+
 export class VoiceListener {
   static get supported() {
     return typeof window !== "undefined" && !!(window.SpeechRecognition || window.webkitSpeechRecognition);
   }
 
-  constructor({ onCommand = () => {}, onStatus = () => {}, Engine = null, now = () => performance.now() / 1000 } = {}) {
-    this.onCommand = onCommand; this.onStatus = onStatus; this.now = now;
+  constructor({ onCommand = () => {}, onStatus = () => {}, onInterim = () => {}, Engine = null, now = () => performance.now() / 1000 } = {}) {
+    this.onCommand = onCommand; this.onStatus = onStatus; this.onInterim = onInterim; this.now = now;
     this.Engine = Engine ?? (typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null);
     this.alive = false; this.rec = null;
     this.lastKey = null; this.lastTime = -Infinity;
@@ -77,7 +97,7 @@ export class VoiceListener {
     if (this.alive) return;
     if (!this.Engine) { this.onStatus("error", "Voice control needs a browser with speech recognition (Chrome, Edge or Safari)."); return; }
     this.alive = true; this.quickEnds = 0;
-    this.onStatus("starting", "Starting the microphone... allow it when the browser asks.");
+    this.onStatus("starting", "Starting the microphone... if the browser asks, choose Allow.");
     this._open();
   }
 
@@ -85,13 +105,15 @@ export class VoiceListener {
     this.alive = false;
     clearTimeout(this.restartTimer);
     if (this.rec) { const r = this.rec; this.rec = null; r.onend = r.onresult = r.onerror = r.onstart = null; try { r.abort(); } catch { /* already stopped */ } }
+    this.onInterim("");
     this.onStatus("off", "Voice control is off.");
   }
 
   _open() {
     const rec = new this.Engine();
-    rec.lang = "en-US"; rec.continuous = true; rec.interimResults = false; rec.maxAlternatives = 3;
-    rec.onstart = () => { this.startedAt = this.now(); this.onStatus("listening", "Listening for voice commands..."); };
+    // interimResults: show what is being heard as you speak (proof the microphone works); only FINAL results act.
+    rec.lang = "en-US"; rec.continuous = true; rec.interimResults = true; rec.maxAlternatives = 3;
+    rec.onstart = () => { this.startedAt = this.now(); this.onStatus("listening", LISTENING_HINT); };
     rec.onresult = (e) => this._onResult(e);
     rec.onerror = (e) => this._onError(e);
     rec.onend = () => this._onEnd();
@@ -102,7 +124,8 @@ export class VoiceListener {
   _onResult(event) {
     for (let i = event.resultIndex; i < event.results.length; i++) {
       const result = event.results[i];
-      if (!result.isFinal) continue;
+      if (!result.isFinal) { this.onInterim((result[0]?.transcript ?? "").trim()); continue; }
+      this.onInterim("");
       // Take the first alternative that is a command: several guesses per phrase improve accuracy.
       let spoken = (result[0]?.transcript ?? "").trim(), parsed = null;
       for (let j = 0; j < result.length && !parsed; j++) {
@@ -111,11 +134,15 @@ export class VoiceListener {
         if (parsed) spoken = text;
       }
       if (!spoken) continue;
-      if (!parsed) { this.onStatus("listening", `Heard "${spoken}" - not a known command.`); continue; }
+      const shown = spoken.replace(/[\s.,!?]+$/, ""); // drop the browser's own full stop so we don't print two
+      if (!parsed) {
+        this.onStatus("listening", `Heard \u201c${shown}\u201d - not a command I know. Try \u201cturn on the lights\u201d, \u201cfan\u201d, \u201cconfirm\u201d or \u201ccancel\u201d.`);
+        continue;
+      }
       const key = `${parsed.device}/${parsed.action}`, t = this.now();
       if (key === this.lastKey && t - this.lastTime < VOICE_COOLDOWN_SECONDS) continue; // repeated
       this.lastKey = key; this.lastTime = t;
-      this.onStatus("listening", `Heard "${spoken}".`);
+      this.onStatus("listening", `Heard \u201c${shown}\u201d.`);
       this.onCommand(parsed.device, parsed.action, spoken);
     }
   }

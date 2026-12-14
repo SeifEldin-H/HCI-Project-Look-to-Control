@@ -116,10 +116,16 @@
     <button id="tracking-btn">Start Eye Tracking</button>
     <button id="calibrate-btn" disabled>Calibrate gaze</button>
     <button id="mouse-btn">Mouse Mode</button>
-    <button id="voice-btn">Voice On</button>
-    <span id="voice-status" class="hint voice-status" aria-live="polite">Voice control is off.</span>
-    <span class="hint">Gaze highlights · blink 0.3 s on Confirm (or ½–1 s on a device) clicks · say "turn on the lights", then "confirm" · the door always needs a mouse click</span>
+    <button id="voice-btn" type="button" aria-pressed="false">Voice: Off</button>
+    <span class="hint">Gaze highlights · blink 0.3 s on Confirm (or ½–1 s on a device) clicks · say "turn on the lights", then "confirm" · the door needs an extra confirmation</span>
   </footer>
+
+  <!-- Voice status: what the microphone is doing, what it hears right now, and what it understood -->
+  <div id="voice-panel" class="voice-panel" data-state="off" aria-live="polite">
+    <span class="voice-dot" aria-hidden="true"></span>
+    <span id="voice-status">Voice control is off.</span>
+    <span id="voice-heard" class="voice-heard"></span>
+  </div>
 
   <details class="log-panel">
     <summary>Event log (what is sent to Unity)</summary>
@@ -127,7 +133,7 @@
   </details>
 
   <p class="privacy">Your camera video is processed in this browser and never uploaded. Voice control is off until you
-    press <b>Voice On</b>; it uses your browser's speech recognition, and in Chrome and Edge that sends the microphone audio to
+    switch <b>Voice</b> on; it uses your browser's speech recognition, and in Chrome and Edge that sends the microphone audio to
     the browser maker's servers to be recognised (this site never records or stores it).</p>
 
   <!-- Gaze ring: hollow, always on top -->
@@ -143,7 +149,8 @@
   <div id="door-modal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="door-title">
     <div class="modal-box">
       <h3 id="door-title">Unlock the door?</h3>
-      <p>Extra safety step: use the mouse to choose below.<br>Looking or blinking again will not unlock the door.</p>
+      <p>Extra safety step. Click a button, or look at one and blink.<br>Voice commands can never unlock the door.</p>
+      <p id="door-hint" class="door-hint" aria-live="polite"></p>
       <div class="modal-buttons">
         <button id="door-cancel">Cancel</button>
         <button id="door-confirm" class="danger-btn">Confirm unlock</button>

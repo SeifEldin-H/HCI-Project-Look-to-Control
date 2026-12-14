@@ -2,7 +2,7 @@
 // and the Unity WebGL scene together. All video processing stays in the browser.
 import { MEDIAPIPE, UNITY } from "./config.js";
 import { TARGETS, CAL, extractGazeFeatures } from "./gaze-core.js";
-import { GazeTracker, DwellSelector, BlinkClicker, CONFIRM, UNDO, CLICK } from "./tracker.js";
+import { GazeTracker, DwellSelector, BlinkClicker, CONFIRM, UNDO, DOOR_CONFIRM, DOOR_CANCEL, CLICK } from "./tracker.js";
 import { SmartHome, DEVICES, CalibrationSession, qualityText } from "./controller.js";
 import { UnityBridge, toUnityCommand } from "./unity-bridge.js";
 import { CALIBRATION_COLORS } from "./contrast.js";
@@ -17,7 +17,8 @@ const el = {
   trackBtn: $("tracking-btn"), calBtn: $("calibrate-btn"), mouseBtn: $("mouse-btn"),
   ring: $("gaze-ring"), cal: $("calibration"), calCanvas: $("cal-canvas"), calCancel: $("cal-cancel"),
   modal: $("door-modal"), doorTitle: $("door-title"), doorConfirm: $("door-confirm"), doorCancel: $("door-cancel"),
-  log: $("log"), voiceBtn: $("voice-btn"), voiceStatus: $("voice-status"), contrastBtn: $("contrast-btn"),
+  log: $("log"), voiceBtn: $("voice-btn"), voiceStatus: $("voice-status"), voicePanel: $("voice-panel"), voiceHeard: $("voice-heard"),
+  contrastBtn: $("contrast-btn"), doorHint: $("door-hint"),
 };
 const RING = 52;
 const ACTION_MARGIN = 30;            // px: Confirm's and Undo's gaze targets are bigger than the buttons
@@ -38,6 +39,10 @@ let fpsCount = 0, fpsStart = 0;
 let blinkNote = "", blinkNoteUntil = 0;   // what the app made of the last deliberate-looking blink
 let confirmHover = false;
 let voiceOn = false;
+// Door safety dialog by gaze: the gaze must be HELD on "Confirm" this long before a blink can confirm it.
+const DOOR_ARM_SECONDS = 1.0;
+const DOOR_GRACE_SECONDS = 0.3;   // a flicker off the button shorter than this doesn't restart the hold
+let doorSince = null, doorLastOn = 0, doorArmed = false, doorWasPending = false;
 const tracker = new GazeTracker();
 const dwell = new DwellSelector();
 const clicker = new BlinkClicker();
@@ -104,6 +109,12 @@ function render() {
   } else if (!pending && !el.modal.hidden) {
     el.modal.hidden = true;
   }
+  if (!!pending !== doorWasPending) { // the dialog just opened or closed: start from a clean slate
+    doorWasPending = !!pending;
+    resetDoorGaze();
+    clicker.hitHistory = []; dwell.reset(); setConfirmHover(false); setUndoHover(false);
+    if (pending) el.doorHint.textContent = doorHintText(null, 0);
+  }
   targetsStamp = 0; // layout may have changed: refresh gaze targets
 }
 
@@ -127,6 +138,13 @@ function refreshTargets() {
     targetRects.push({ i: hit, l: r.left - m.l, t: r.top - m.t, r: r.right + m.r, b: r.bottom + m.b });
   };
   const idx = (n) => DEVICES.findIndex(([d]) => d === n.dataset.device);
+  if (home.doorPending) { // the dialog covers everything else: only its two buttons can be looked at
+    const M = ACTION_MARGIN;
+    add(el.doorCancel, DOOR_CANCEL, { l: M, t: M, r: 0, b: M });
+    add(el.doorConfirm, DOOR_CONFIRM, { l: 0, t: M, r: M, b: M });
+    targetsStamp = performance.now();
+    return;
+  }
   document.querySelectorAll("#device-grid [data-device]").forEach((n) => add(n, idx(n)));
   // Webcam gaze is coarse, so Confirm and Undo get generous targets. They sit side by side, so
   // their facing edges are not enlarged (otherwise one would swallow the other).
@@ -329,26 +347,80 @@ function interact(gaze, faceOk, bl, br, nowMs, now) {
     if (clicker.faceLost()) {
       noteBlink("the face was lost while your eyes were closed, so the blink was not counted (more light on your face usually helps)", nowMs);
     }
-    setConfirmHover(false); setUndoHover(false);
+    setConfirmHover(false); setUndoHover(false); if (home.doorPending) resetDoorGaze();
     return;
   }
-  if (gaze && !home.doorPending) {
+  if (gaze) {
     if (!clicker.isClosed) { // while the eyes are closed the gaze estimate is unreliable
       const hit = findHit(gaze[0] * innerWidth, gaze[1] * innerHeight);
       clicker.recordHit(hit, now);
-      setConfirmHover(hit === CONFIRM); setUndoHover(hit === UNDO);
-      const pick = dwell.update(hit, now, home.selectedIndex);
-      if (pick !== null) home.select(pick, "gaze");
+      if (home.doorPending) {
+        updateDoorGaze(hit, now);
+      } else {
+        setConfirmHover(hit === CONFIRM); setUndoHover(hit === UNDO);
+        const pick = dwell.update(hit, now, home.selectedIndex);
+        if (pick !== null) home.select(pick, "gaze");
+      }
     }
   } else {
     dwell.reset(); setConfirmHover(false); setUndoHover(false);
   }
 
-  const ev = clicker.process(bl, br, nowMs, !home.doorPending);
+  const ev = clicker.process(bl, br, nowMs, true);
   if (ev) onBlinkEvent(ev, nowMs);
 }
 
+// ---------------------------------------------------------------- door dialog by gaze + blink
+function resetDoorGaze() {
+  doorSince = null; doorLastOn = 0; doorArmed = false;
+  el.doorConfirm.classList.remove("gaze-hover", "armed"); el.doorCancel.classList.remove("gaze-hover");
+}
+
+function doorHintText(hit, heldSeconds) {
+  const verb = home.doorPending ?? "unlock";
+  if (hit === DOOR_CANCEL) return `Looking at Cancel - blink for ${CLICK.confirmMs / 1000} s to cancel.`;
+  if (hit === DOOR_CONFIRM) {
+    return doorArmed ? `Ready - blink for about ${CLICK.minMs / 1000} s to ${verb} the door.`
+      : `Keep looking at "Confirm ${verb}"... ${Math.max(0, DOOR_ARM_SECONDS - heldSeconds).toFixed(1)} s`;
+  }
+  return `Look at a button, then blink. To ${verb}: hold your gaze on "Confirm ${verb}" for ${DOOR_ARM_SECONDS} second, ` +
+         `then blink for about ${CLICK.minMs / 1000} s. Clicking a button works too.`;
+}
+
+/** Highlight the dialog button being looked at, and "arm" Confirm once the gaze has been held on it. */
+function updateDoorGaze(hit, now) {
+  if (hit === DOOR_CONFIRM) { if (doorSince === null) doorSince = now; doorLastOn = now; }
+  else if (doorSince !== null && now - doorLastOn > DOOR_GRACE_SECONDS) doorSince = null;
+  const held = doorSince === null ? 0 : now - doorSince;
+  doorArmed = doorSince !== null && held >= DOOR_ARM_SECONDS;
+  el.doorConfirm.classList.toggle("gaze-hover", hit === DOOR_CONFIRM);
+  el.doorConfirm.classList.toggle("armed", doorArmed);
+  el.doorCancel.classList.toggle("gaze-hover", hit === DOOR_CANCEL);
+  const text = doorHintText(hit, held);
+  if (el.doorHint.textContent !== text) el.doorHint.textContent = text;
+}
+
+function onDoorBlink(ev, nowMs) {
+  const secs = (ev.durationMs / 1000).toFixed(2), verb = home.doorPending;
+  if (ev.type === "short") return noteBlink(`${secs} s is too short - hold the blink for ${CLICK.minMs / 1000}-${CLICK.maxMs / 1000} s`, nowMs);
+  if (ev.type === "long") return noteBlink(`${secs} s is too long - keep it under ${CLICK.maxMs / 1000} s`, nowMs);
+  if (ev.type === "cooldown") return noteBlink(`${secs} s ignored: too soon after the previous click`, nowMs);
+  if (ev.target === DOOR_CANCEL) { noteBlink(`${secs} s -> cancelled`, nowMs); home.cancelDoor(); return; }
+  if (ev.type !== "click") return; // an early press on something that isn't a dialog button
+  if (ev.target === DOOR_CONFIRM) {
+    if (!doorArmed) {
+      noteBlink(`${secs} s on Confirm ignored: hold your gaze on it for ${DOOR_ARM_SECONDS} second first, then blink`, nowMs);
+      return;
+    }
+    noteBlink(`${secs} s -> confirmed: ${verb} the door`, nowMs);
+    home.confirmDoor("blink");
+    return;
+  }
+  noteBlink(`${secs} s counted, but you were not looking at Cancel or Confirm`, nowMs);
+}
+
 function onBlinkEvent(ev, nowMs) {
+  if (home.doorPending) return onDoorBlink(ev, nowMs);
   const secs = (ev.durationMs / 1000).toFixed(2);
   const range = `${CLICK.minMs / 1000}-${CLICK.maxMs / 1000} s`;
   switch (ev.type) {
@@ -510,6 +582,15 @@ try {
 // Loaded separately: if js/voice.js is missing or the browser has no speech recognition, only the
 // voice button is affected, never the gaze, blink or mouse controls.
 let voice = null;
+/** The button shows the CURRENT state ("Voice: On" = the microphone is listening), like the contrast button. */
+function showVoiceState(state, detail) {
+  const on = state === "starting" || state === "listening";
+  el.voiceBtn.textContent = `Voice: ${on ? "On" : "Off"}`;
+  el.voiceBtn.setAttribute("aria-pressed", String(on));
+  el.voicePanel.dataset.state = state;
+  el.voiceStatus.textContent = detail;
+  if (state !== "listening") el.voiceHeard.textContent = "";
+}
 async function setupVoice() {
   try {
     const { VoiceListener } = await import("./voice.js");
@@ -517,18 +598,18 @@ async function setupVoice() {
       onCommand: (device, action, text) => home.handleVoice(device, action, text),
       onStatus: (state, detail) => {
         voiceOn = state === "starting" || state === "listening";
-        el.voiceBtn.textContent = voiceOn ? "Voice Off" : "Voice On";
-        el.voiceStatus.textContent = detail;
+        showVoiceState(state, detail);
       },
+      onInterim: (text) => { el.voiceHeard.textContent = text ? `Hearing: \u201c${text}\u201d` : ""; },
     });
     if (!VoiceListener.supported) {
       el.voiceBtn.disabled = true;
-      el.voiceStatus.textContent = "Voice control needs Chrome, Edge or Safari.";
+      showVoiceState("error", "Voice control needs Chrome, Edge or Safari.");
     }
   } catch (err) {
     console.warn("Voice control unavailable:", err);
     el.voiceBtn.disabled = true;
-    el.voiceStatus.textContent = "Voice control could not load (is js/voice.js uploaded?). Everything else works.";
+    showVoiceState("error", "Voice control could not load (is js/voice.js uploaded?). Everything else works.");
   }
 }
 el.voiceBtn.addEventListener("click", () => { if (voice) (voiceOn ? voice.stop() : voice.start()); });
