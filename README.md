@@ -11,13 +11,19 @@
 
     https://seifeldin-h.github.io/HCI-Project-Look-to-Control/
 
-Not much is required except downloading the voice recognition extension and face landmarker from mediapipe which is all done automatically by a browser, else a pop up would appear prompting the user to download them.
+### Requirements
+Python 3.10+
 
 ### Running locally
 Running Locally
-To run code locally in a terminal with the folder containing package.json run: ```npm run serve```
-If the website doesn't open automatically run:  ```open http://localhost:8000```
-
+To run code locally in a terminal with the folder containing package.json run: 
+```bash 
+npm run serve
+```
+If the website doesn't open automatically run:  
+```bash
+open http://localhost:8000
+```
 ### How to use
 You go to the website and click start eye tracking in the bottom left corner of the page, then you click calibrate and follow the instructions on screen. A tracker will apear after calibration and will follow your eye movements, you then look at a device button and blink for half of a second then look at the confirmation button and blink again to activate. Eye tracking works best with a camera that has high frames per second.
 
