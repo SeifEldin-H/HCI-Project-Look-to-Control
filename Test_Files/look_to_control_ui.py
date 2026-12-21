@@ -2,7 +2,7 @@
 # Based on Seif's existing Python/MediaPipe gaze and blink prototype.
 # The 2D floor plan is a visual reference, not a Unity scene or direct integration.
 # Privacy: camera begins OFF. No gaze positions or video are written to disk.
-# this file was made with chatgpt
+# this file was made with chatgpt and claude
 """
 Blink Detection and Gaze Tracking
 Python translation of the supplied HTML + JavaScript application.
@@ -13,7 +13,7 @@ Run:
     source test_venv/bin/activate  # Linux/macOS
     test_venv\\Scripts\\activate  # Windows
     pip install opencv-python mediapipe pillow numpy
-    python3 blink_detection.py
+    python3 look_to_control_ui.py
 
 
 On first run, the MediaPipe face-landmarker model is downloaded automatically.

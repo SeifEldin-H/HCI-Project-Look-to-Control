@@ -20,7 +20,7 @@ Place `look_to_control_ui.py` in the same folder as `face_landmarker.task` (opti
 ```bash
 python3 -m venv test_venv
 source test_venv/bin/activate
-pip install opencv-python mediapipe pillow numpy
+pip install opencv-python mediapipe pillow numpy vosk sounddevice
 python3 look_to_control_ui.py
 ```
 

@@ -4,6 +4,12 @@
 
 ## 0. Website Link
     https://seifeldin-h.github.io/HCI-Project-Look-to-Control/
+
+### How to use
+You go to the website and click start eye tracking in the bottom left corner of the page, then you click calibrate and follow the instructions on screen. A tracker will apear after calibration and will follow your eye movements, you then look at a device button and blink for half of a second then look at the confirmation button and blink again to activate. Eye tracking works best with a camera that has high frames per second.
+
+to use voice commands you can click on the voice off button to turn it on and say a voice command (e.g. "Lamp on") to turn on or off a device.
+
 ## 1. Project Overview
 
 Look to Control is a Human-Computer Interaction (HCI) project exploring an alternative way of controlling smart-home devices through gaze-based interaction.
@@ -80,6 +86,13 @@ Potential evaluation measures include:
 - Accessibility and interaction difficulties.
 
 The effectiveness of the proposed interaction will need to be established through prototype testing and user evaluation.
+
+   ### AI Use
+The prototype created was made with the help AI (Claude and ChatGPT). All debuging and python translation to java and html translation and the creation of Unity scripts was mainly helped by claude and the initial creation of the python file was made by ChatGPT
+Here is a link to the chat history of it
+
+     https://claude.ai/share/d3e588d9-1c6c-4257-92ac-a088684a70fd
+
 
 ## 8. Repository Structure
 
