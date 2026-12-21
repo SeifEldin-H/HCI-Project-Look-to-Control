@@ -2,7 +2,8 @@
 # Look to Control
 ### One Gaze for Every Device in the Room
 
-## 0. Website Link
+## 0. Website Links
+    https://github.com/SeifEldin-H/HCI-Project-Look-to-Control
     https://seifeldin-h.github.io/HCI-Project-Look-to-Control/
 
 Not much is required except downloading the voice recognition extension and face landmarker from mediapipe which is all done automatically by a browser, else a pop up would appear prompting the user to download them.
